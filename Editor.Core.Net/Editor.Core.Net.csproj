@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Editor.Core's own sources as a .NET library, for the silo's EditorDocGrain and the NetTests.
+    The same files the browser bundle compiles, so both sides run one rebase and one codec.
+    LangVersion 8.0, Nullable disable and the analyzer switches come from
+    src/Client/Directory.Build.props on purpose: an NScript-only API or newer C# breaks this build.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <RootNamespace>Editor.Core</RootNamespace>
+    <AssemblyName>Editor.Core.Net</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The NScript framework packages ship their own mscorlib.dll; real .NET sources must not see it. -->
+    <PackageReference Remove="Mcqdb.NScript.MsCorlib;Mcqdb.NScript.System.Core;Mcqdb.NScript.Microsoft.CSharp;Mcqdb.NScript.Sunlight.Framework;Mcqdb.NScript.Sunlight.Framework.UI;Mcqdb.NScript.System.Web;Mcqdb.NScript.System.Web.Html" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Editor.Core\**\*.cs" Exclude="..\Editor.Core\bin\**;..\Editor.Core\obj\**" LinkBase="Core" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The tests reach a few internal members (EditResult.Ops, MoveOp.Over), as when they compiled the sources. -->
+    <InternalsVisibleTo Include="Editor.Core.NetTests" />
+  </ItemGroup>
+
+</Project>

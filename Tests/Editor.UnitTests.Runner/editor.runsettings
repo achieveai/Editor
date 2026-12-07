@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RunSettings>
+  <RunConfiguration>
+    <MaxCpuCount>1</MaxCpuCount>
+    <ResultsDirectory>./TestResults</ResultsDirectory>
+    <TargetPlatform>x64</TargetPlatform>
+    <TargetFrameworkVersion>net9.0</TargetFrameworkVersion>
+  </RunConfiguration>
+
+  <!--
+    SunlightTestAdapter settings. TestSourceAssembly is the DLL whose [TestFixture]/[Test]
+    members it lists; the Runner's build copies it, and the bundle, into the Runner's output.
+    JsFilePath is where the bundle is built, relative to this file.
+  -->
+  <NSTest>
+    <TestSourceAssembly>Editor.UnitTests.dll</TestSourceAssembly>
+    <JsFilePath>../Editor.UnitTests/bin/Debug/netstandard2.1/Editor.UnitTests.js</JsFilePath>
+  </NSTest>
+</RunSettings>

@@ -1,0 +1,9 @@
+<Project Sdk="Mcqdb.NScript.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <RootNamespace>Editor.Core</RootNamespace>
+    <AssemblyName>Editor.Core</AssemblyName>
+  </PropertyGroup>
+
+</Project>

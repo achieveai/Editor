@@ -1,0 +1,1737 @@
+namespace Editor.Core.Formats
+{
+    using System;
+    using System.Collections.Generic;
+    using Editor.Core.Model;
+    using Editor.Core.Specs;
+    using Editor.Core.Surface;
+    using Editor.Core.Sync;
+
+    /// <summary>
+    /// A flow written as Markdown, with the items the text stands for. A block is a paragraph;
+    /// blocks are joined by a blank line, and block n is at index n - 1.
+    /// </summary>
+    public sealed class Written
+    {
+        public readonly string Text;
+
+        /// <summary>The written items as text, one character each: "\n" for a break, else the character. A copy's table is its grid as text.</summary>
+        public readonly string Content;
+
+        /// <summary>The model offset of each written item, in the order of <see cref="Content"/>. -1 for a hidden first break.</summary>
+        public readonly List<int> Map;
+
+        /// <summary>The model offset of each block's break. -1 for a hidden first break.</summary>
+        public readonly List<int> Blocks;
+
+        /// <summary>What the text does not show of the flow, one line per look, each once: "link javascript:".</summary>
+        public readonly List<string> Losses;
+
+        /// <summary>Each written object, in order, with its source in <see cref="Item.Text"/>: what a Read of the text must give back.</summary>
+        public readonly List<Item> Objects;
+
+        public Written(string text, string content, List<int> map, List<int> blocks)
+            : this(text, content, map, blocks, new List<string>())
+        {
+        }
+
+        public Written(string text, string content, List<int> map, List<int> blocks, List<string> losses)
+            : this(text, content, map, blocks, losses, new List<Item>())
+        {
+        }
+
+        public Written(string text, string content, List<int> map, List<int> blocks, List<string> losses, List<Item> objects)
+        {
+            this.Text = text;
+            this.Content = content;
+            this.Map = map;
+            this.Blocks = blocks;
+            this.Losses = losses;
+            this.Objects = objects;
+        }
+    }
+
+    /// <summary>Text read as Markdown or HTML: the items it stands for, where each block starts in it, and the looks it drops.</summary>
+    public sealed class Parsed
+    {
+        /// <summary>A break per block, each followed by the block's characters.</summary>
+        public readonly List<Item> Items;
+
+        /// <summary>The text offset where each block starts; block n is at index n - 1.</summary>
+        public readonly List<int> BlockAt;
+
+        /// <summary>The looks of the text the document has no place for, one line per look, each once: "italic".</summary>
+        public readonly List<string> Losses;
+
+        /// <summary>The characters of struck text (HTML's del), which read as plain text. 0 in Markdown.</summary>
+        public readonly int Struck;
+
+        public Parsed(List<Item> items, List<int> blockAt)
+            : this(items, blockAt, new List<string>())
+        {
+        }
+
+        public Parsed(List<Item> items, List<int> blockAt, List<string> losses)
+            : this(items, blockAt, losses, 0)
+        {
+        }
+
+        public Parsed(List<Item> items, List<int> blockAt, List<string> losses, int struck)
+        {
+            this.Items = items;
+            this.BlockAt = blockAt;
+            this.Losses = losses;
+            this.Struck = struck;
+        }
+
+        /// <summary>The number, counted from 1, of the block that holds text offset <paramref name="offset"/>.</summary>
+        public int BlockOf(int offset)
+        {
+            var b = 0;
+            while (b + 1 < this.BlockAt.Count && this.BlockAt[b + 1] <= offset) b++;
+            return b + 1;
+        }
+    }
+
+    /// <summary>
+    /// The Markdown of slice 4: paragraphs, headings, bold, lists, quotes and links. Every visible
+    /// paragraph is a block of one line, and an empty one is the line <see cref="EmptyBlock"/>, so
+    /// the blocks are the paragraphs on screen. A block's markers come first, in this order: "> "
+    /// for a quote; two spaces per level past the first, then "- " or "1. ", for a list item; 1 to
+    /// 6 # and a space for a heading. An empty block with markers is its markers without their last
+    /// space. Visible characters are written, struck ones too, as plain text. Hidden items are not.
+    /// What the text cannot show (a colour, a centred or right alignment, the indent of a paragraph
+    /// that is no list item, a note) is a loss line with its blocks: "align: blocks 2, 6".
+    /// Objects (slice 5 step 4): an equation is $source$, a SMILES alone in a paragraph with no
+    /// markers is a smiles fence, an image with a safe src is ![alt](src). One the text cannot
+    /// hold is left out, with a loss line by its type. A table alone in a paragraph with no
+    /// markers is a pipe table of its cells' plain text; any other is left out.
+    /// </summary>
+    public sealed class Markdown : ITextFormat
+    {
+        public const string Format = "markdown";
+
+        public const string EmptyBlock = "<br>";
+
+        /// <summary>The object types the text formats write, and the loss line of an image a reader does not keep.</summary>
+        public const string Equation = "math";
+        public const string Smiles = "smiles";
+        public const string Image = "image";
+        public const string Note = "note";
+        public const string ImageSrc = "image src";
+
+        /// <summary>The loss line of a pipe-table row with more cells than its first row.</summary>
+        public const string TableCells = "table cells";
+
+        /// <summary>The loss line of an object in a table cell, which holds text only.</summary>
+        public const string CellObject = "object in a table cell";
+
+        /// <summary>A block kept as its own text: locked, its source the block's Markdown.</summary>
+        public const string Raw = "raw";
+
+        // The line that opens a SMILES fence; "```" closes it.
+        private const string Fence = "```smiles";
+
+        // The start of the comment line that holds a table's sizes (TableGrid.Sizes): "<!-- table cols: 2* 120px -->".
+        private const string SizesOpen = "<!-- table ";
+
+        // A numbered list item's style comment, ahead of its value and " -->" (Style).
+        private const string ListOpen = "<!-- list: ";
+
+        /// <summary>
+        /// Markdown that comes from a file: written as <see cref="Format"/>, read by
+        /// <see cref="ReadFile"/>. Loading a file and the disk seat's re-read take it.
+        /// </summary>
+        public const string File = "markdown-file";
+
+        /// <summary>Markdown as a format a Read or an Edit takes. It holds nothing.</summary>
+        public static readonly Markdown Instance = new Markdown(false);
+
+        /// <summary><see cref="File"/> as a format a Read or an Edit takes.</summary>
+        public static readonly Markdown FileInstance = new Markdown(true);
+
+        // The ASCII punctuation a backslash escapes.
+        private const string Punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+
+        // The marks Markdown writes, in the order they open, and each one's opening and closing
+        // marker. The first three are emphasis (Emphasis): they open only before a character that
+        // is not a space and close only after one. Then HTML tags GitHub shows, then inline code.
+        // The reader also takes __ and _ (Underscore; bold and italic, ReadKeys), which the writer
+        // never writes: they open and close by CommonMark's flanking rules (Flanking).
+        private static readonly string[] MarkKeys = { SpecTable.Bold, SpecTable.Italic, SpecTable.Strike, SpecTable.Underline, SpecTable.Super, SpecTable.Sub, SpecTable.Highlight, SpecTable.Code };
+        private static readonly string[] ReadKeys = { SpecTable.Bold, SpecTable.Italic, SpecTable.Strike, SpecTable.Underline, SpecTable.Super, SpecTable.Sub, SpecTable.Highlight, SpecTable.Code, SpecTable.Bold, SpecTable.Italic };
+        private static readonly string[] MarkOpens = { "**", "*", "~~", "<u>", "<sup>", "<sub>", "<mark>", "`", "__", "_" };
+        private static readonly string[] MarkShuts = { "**", "*", "~~", "</u>", "</sup>", "</sub>", "</mark>", "`", "__", "_" };
+        private const int Emphasis = 3;
+        private const int Underscore = 8;
+
+        // Inline code, the last mark: a code span, always innermost, with as many backticks as its
+        // text needs. The writer and the reader handle it apart from the markers of the rest.
+        private const int CodeMark = 7;
+
+        // The order marks that open at one character over the same run nest in, outermost first:
+        // the tags, then ~~ ** * (indexes into MarkKeys).
+        private static readonly int[] Nesting = { 6, 3, 4, 5, 2, 0, 1 };
+
+        // Of the marks still to open (a run not -1), the one to open next: the longest run, then
+        // the first in Nesting. -1 when none is left.
+        private static int Outer(List<int> wants, List<int> runs)
+        {
+            var best = -1;
+            for (var n = 0; n < Nesting.Length; n++)
+            {
+                var k = wants.IndexOf(Nesting[n]);
+                if (k >= 0 && runs[k] >= 0 && (best < 0 || runs[k] > runs[best])) best = k;
+            }
+
+            return best;
+        }
+
+        // How many characters from item i on have the mark, up to an object, a link edge or the block's end.
+        private static int Run(Flow flow, int i, int end, string key, SpecTable specs)
+        {
+            var count = 0;
+            var link = flow.Items[i].Props.Get(SpecTable.Link);
+            for (var j = i; j < end; j++)
+            {
+                var item = flow.Items[j];
+                if (item.Kind == ItemKind.Object && !specs.IsHidden(item.Props)) break;
+                if (!ParaText.IsText(item, specs)) continue;
+                if (item.Props.Get(key) == null || item.Props.Get(SpecTable.Link) != link) break;
+                count++;
+            }
+
+            return count;
+        }
+
+        private static int MarkOf(string key)
+        {
+            for (var m = 0; m < MarkKeys.Length; m++)
+            {
+                if (MarkKeys[m] == key) return m;
+            }
+
+            return -1;
+        }
+
+        private const string Digits = "0123456789";
+
+        private readonly bool file;
+
+        private Markdown(bool file)
+        {
+            this.file = file;
+        }
+
+        string ITextFormat.Name { get { return this.file ? File : Format; } }
+
+        Written ITextFormat.Write(Flow flow, SpecTable specs, Doc doc)
+        {
+            return Write(flow, specs, doc);
+        }
+
+        Parsed ITextFormat.Read(string text)
+        {
+            return this.file ? ReadFile(text) : Read(text);
+        }
+
+        bool ITextFormat.Shows(string key)
+        {
+            return Shows(key);
+        }
+
+        /// <summary>
+        /// True for a property Markdown writes: the marks (<see cref="MarkKeys"/>) and a link on
+        /// text; a heading, a list, its level and a quote on a break. An Edit cannot see the rest.
+        /// </summary>
+        public static bool Shows(string key)
+        {
+            return MarkOf(key) >= 0 || key == SpecTable.Link || key == SpecTable.Heading
+                || key == SpecTable.List || key == SpecTable.Level || key == SpecTable.Quote || key == "src" || key == "alt";
+        }
+
+        /// <summary>
+        /// Text as items, the reader of <see cref="Write"/>. Line 0 starts block 1. A blank line
+        /// ends a block, and blank lines in a row are one. A line's markers are read in the
+        /// writer's order: a &gt; and at most one space; then spaces, and -, * or +, or 1 to 9 digits
+        /// and a dot, before a space or the line's end (two spaces of indent per level, 3 at most);
+        /// then 1 to 6 # before a space or the line's end. A line with a marker starts a block, even
+        /// right after a paragraph line, and a heading is one line. A line that is exactly
+        /// <see cref="EmptyBlock"/> is an empty block. A line that starts with | and has cells,
+        /// followed by a delimiter line, starts a table block, which runs to the next line that does
+        /// not start with |. Any other line starts a paragraph, or joins the open one with a space.
+        /// </summary>
+        public static Parsed Read(string text)
+        {
+            return Parse(text, false);
+        }
+
+        /// <summary>
+        /// A file's text as items: as <see cref="Read"/>, but CRLF reads as LF
+        /// (the offsets are of that text), and a code fence (``` or ~~~, to its close or the end),
+        /// front matter (--- on line 0 to the next --- or ...), a block whose read drops a look, and
+        /// one the writer would write other than as its <see cref="Normal"/> text is one locked
+        /// <see cref="Raw"/> object, its source the block's text. A save keeps an unchanged block's
+        /// bytes (<see cref="Layout.Save"/>). No losses.
+        /// </summary>
+        public static Parsed ReadFile(string text)
+        {
+            text = text.Replace("\r\n", "\n");
+            var parsed = Parse(text, true);
+            var specs = SpecTable.Standard();
+            var items = new List<Item>();
+            var b = -1;
+            Props last = null;
+            for (var i = 0; i < parsed.Items.Count; i++)
+            {
+                if (parsed.Items[i].Kind == ItemKind.Break) b++;
+                var end = i + 1;
+                while (end < parsed.Items.Count && parsed.Items[end].Kind != ItemKind.Break) end++;
+                var to = b + 1 < parsed.BlockAt.Count ? parsed.BlockAt[b + 1] : text.Length;
+                var source = text.Substring(parsed.BlockAt[b], to - parsed.BlockAt[b]);
+                while (source.Length > 0 && source[source.Length - 1] <= ' ') source = source.Substring(0, source.Length - 1);
+                var raw = end > i + 1 && parsed.Items[i + 1].Type == Raw;
+                var one = raw ? null : Parse(source, true);
+                var flow = new Flow(Doc.Body);
+                flow.Items.Clear();
+                if (!raw) flow.Items.AddRange(one.Items);
+                var written = raw ? null : Write(flow, specs, null);
+                var shape = parsed.Items[i].Props;
+                var continues = SpecTable.Ordered(shape.Get(SpecTable.List)) && last != null && last.Get(SpecTable.List) == shape.Get(SpecTable.List) && last.Get(SpecTable.Level) == shape.Get(SpecTable.Level) && last.Get(SpecTable.Quote) == shape.Get(SpecTable.Quote);
+                last = shape;
+                // An HTML table is kept when the writer's form reads as the same cells: its cells'
+                // blocks may be laid out otherwise (a tight list), and a save keeps its bytes.
+                // A pipe table keeps the exact rule: a delimiter line of its own (:--) locks it.
+                var table = !raw && one.Items.Count == 2 && one.Items[1].Type == TableGrid.Type
+                    && (Ordinal.IndexOf(source, "<table>", 0) == 0 || (Ordinal.IndexOf(source, SizesOpen, 0) == 0 && Ordinal.IndexOf(source, "-->\n<table>", 0) > 0));
+                var same = table && written.Losses.Count == 0 && Same(Parse(written.Text, false).Items, one.Items);
+                var normal = raw ? null : Normal(source, continues);
+                var keep = !raw && (source.Length == 0 || (one.BlockAt.Count == 1 && one.Losses.Count == 0 && written.Losses.Count == 0 && (same || Alike(written.Text, normal) || Spelled(written.Text, normal, one.Items))));
+                for (var k = i; keep && k < end; k++) items.Add(parsed.Items[k]);
+                if (!keep) items.Add(Item.OfBreak(Props.Empty));
+                if (!keep) items.Add(Item.OfObject(null, Raw, Props.Empty.With(SpecTable.Locked, SpecTable.On), source));
+                i = end - 1;
+            }
+
+            return new Parsed(items, parsed.BlockAt, new List<string>());
+        }
+
+        // True when the writer's text is the normal source but for a * where the source has a _
+        // (it reads __ and _ as ** and *, and writes those). Null (a control character) is never.
+        private static bool Alike(string written, string normal)
+        {
+            if (normal == null || written.Length != normal.Length) return false;
+            for (var i = 0; i < written.Length; i++) if (written[i] != normal[i] && (written[i] != '*' || normal[i] != '_')) return false;
+            return true;
+        }
+
+        // True when two reads hold the same items: kind, text, type, source and props.
+        private static bool Same(List<Item> a, List<Item> b)
+        {
+            if (a.Count != b.Count) return false;
+            for (var i = 0; i < a.Count; i++) if (a[i].Kind != b[i].Kind || a[i].Text != b[i].Text || a[i].Type != b[i].Type || !a[i].Props.SameAs(b[i].Props)) return false;
+            return true;
+        }
+
+        // True when the writer's text differs from the normal source only in how it spells the
+        // same read: a \ before a _ (the writer escapes a _ that could close emphasis), a code
+        // span's fence and padding, and a code span closed before a line break and opened after it;
+        // and the writer's text reads as the source's items, so a save keeps the block's bytes.
+        // Null (a control character) is never.
+        private static bool Spelled(string written, string normal, List<Item> read)
+        {
+            return normal != null && Spelling(written) == Spelling(normal) && Same(Parse(written, true).Items, read);
+        }
+
+        // A block's text with the spellings Spelled allows made one: each code span as its text
+        // (less the padding the reader drops) between \u0001 and \u0002, a _ or a \_ as *, and a
+        // span that ends at a \ line break and opens again right after it as one span.
+        private static string Spelling(string text)
+        {
+            var spelled = "";
+            for (var i = 0; i < text.Length; i++)
+            {
+                var code = text[i] != '`' || (i > 0 && text[i - 1] == '`') ? -1 : Code(text, i);
+                if (code >= 0)
+                {
+                    var run = Run(text, i);
+                    var held = text.Substring(i + run, code - run - i - run);
+                    if (held.Length > 1 && held[0] == ' ' && held[held.Length - 1] == ' ' && Ordinal.Trim(held).Length > 0) held = held.Substring(1, held.Length - 2);
+                    spelled += "\u0001" + held + "\u0002";
+                    i = code - 1;
+                    continue;
+                }
+
+                if (text[i] == '\\' && i + 1 < text.Length)
+                {
+                    spelled += text[i + 1] == '_' ? "*" : text.Substring(i, 2);
+                    i++;
+                    continue;
+                }
+
+                spelled += text[i] == '_' ? "*" : text.Substring(i, 1);
+            }
+
+            return spelled.Replace("\u0002\\\n\u0001", "\\\n");
+        }
+
+        // A block's text with only its layout undone: each soft wrap joined with one space,
+        // less a list item's content indent, and an item that continues a numbered list numbered
+        // 1. (the writer's own form). A line stays a line when it would start a block (lead
+        // ruling on lock cause 1): past its spaces, ``` or ~~~, - * + or a list number and a
+        // space, #s and a space, > or <, any | (a table row), or only = - * or _; or it starts with a tab or 4 spaces,
+        // or follows one ending in 2 spaces or \. A SMILES fence and an HTML table stay as they are. Null for a control
+        // character (the editor drops it).
+        private static string Normal(string source, bool continues)
+        {
+            var lines = source.Split('\n');
+
+            // A SMILES fence is the writer's own block: its lines never join.
+            if (lines[0] == Fence || lines[0] == "<table>" || (lines.Length > 1 && lines[1] == "<table>" && Ordinal.IndexOf(lines[0], SizesOpen, 0) == 0)) return source;
+
+            // Checked on the source, before a joined wrap trims a line's end: a line of only
+            // control characters would otherwise vanish there, as the editor's drop does.
+            for (var c = 0; c < source.Length; c++) if (source[c] < ' ' && source[c] != '\n' && source[c] != '\t') return null;
+            var digit = 0;
+            while (continues && (lines[0][digit] == ' ' || lines[0][digit] == '>')) digit++;
+            var after = digit;
+            while (continues && after < lines[0].Length && Digits.IndexOf(lines[0][after]) >= 0) after++;
+            var text = lines[0].Substring(0, digit) + (continues ? "1" : "") + lines[0].Substring(after);
+            var indent = new Markers(text).At;
+            for (var i = 1; i < lines.Length; i++)
+            {
+                var line = lines[i];
+                for (var lead = 0; lead < indent && line.Length > 0 && line[0] == ' '; lead++) line = line.Substring(1);
+                var bare = Ordinal.Trim(line);
+                var digits = 0;
+                while (digits < bare.Length && Digits.IndexOf(bare[digits]) >= 0) digits++;
+                var hashes = 0;
+                while (hashes < bare.Length && bare[hashes] == '#') hashes++;
+                var before = lines[i - 1];
+                var starts = bare.Length == 0 || Ordinal.IndexOf(bare, "```", 0) == 0 || Ordinal.IndexOf(bare, "~~~", 0) == 0 || "><".IndexOf(bare[0]) >= 0 || bare.IndexOf('|') >= 0 || (bare.Length > 1 && "-*+".IndexOf(bare[0]) >= 0 && bare[1] == ' ')
+                    || (hashes > 0 && (hashes == bare.Length || bare[hashes] == ' ')) || ("=-*_".IndexOf(bare[0]) >= 0 && bare.Replace(bare.Substring(0, 1), "").Length == 0) || line[0] == '\t' || Ordinal.IndexOf(line, "    ", 0) == 0
+                    || (digits > 0 && digits + 1 < bare.Length && (bare[digits] == '.' || bare[digits] == ')') && bare[digits + 1] == ' ');
+                var hard = (before.Length > 0 && before[before.Length - 1] == '\\') || (before.Length > 1 && before.Substring(before.Length - 2) == "  ");
+                var stays = starts || hard;
+
+                // A line that stays only for the line break before it loses its leading spaces, as
+                // the reader joins it (a continuation line's indent is layout).
+                while (hard && !starts && line.Length > 0 && line[0] == ' ') line = line.Substring(1);
+
+                // Two spaces that end a line are a line break, which the writer writes as a \.
+                var spaced = before.Length > 1 && before.Substring(before.Length - 2) == "  ";
+                while ((!stays || spaced) && text.Length > 0 && text[text.Length - 1] <= ' ') text = text.Substring(0, text.Length - 1);
+                text += stays ? (spaced ? "\\" : "") + "\n" + line : " " + Ordinal.Trim(line);
+            }
+
+            // A pipe table's <br>s are its cells' line breaks, as the writer writes them.
+            var piped = false;
+            for (var i = 0; i < lines.Length; i++) piped = piped || (lines[i].Length > 0 && lines[i][0] == '|');
+            return piped ? text : Breaks(text, new Markers(lines[0]).Shape.Get(SpecTable.Heading) != null);
+        }
+
+        // A block's text with each <br> outside a code span as the writer writes that line break:
+        // <br> in a heading and when only breaks follow it, else a \ that ends the line; the
+        // spaces after it go (the reader drops them).
+        private static string Breaks(string text, bool heading)
+        {
+            var written = "";
+            for (var i = 0; i < text.Length; i++)
+            {
+                var code = text[i] != '`' || (i > 0 && text[i - 1] == '`') ? -1 : Code(text, i);
+                var br = Br(text, i);
+                if (code >= 0 || (text[i] == '\\' && i + 1 < text.Length) || br == 0)
+                {
+                    var to = code >= 0 ? code : text[i] == '\\' && i + 1 < text.Length ? i + 2 : i + 1;
+                    written += text.Substring(i, to - i);
+                    i = to - 1;
+                    continue;
+                }
+
+                var next = i + br;
+                while (next < text.Length && text[next] == ' ') next++;
+                var tail = true;
+                for (var j = next; tail && j < text.Length; j += Br(text, j) > 0 ? Br(text, j) : 1) tail = Br(text, j) > 0 || text[j] == ' ';
+                written += heading || tail ? "<br>" : "\\\n";
+                i = next - 1;
+            }
+
+            return written;
+        }
+
+        // The length of the <br>, <br/> or <br /> at i of the text; 0 for none.
+        private static int Br(string text, int i)
+        {
+            if (Ordinal.At(text, "<br>", i)) return 4;
+            if (Ordinal.At(text, "<br/>", i)) return 5;
+            return Ordinal.At(text, "<br />", i) ? 6 : 0;
+        }
+
+        // True when only line breaks and spaces follow unit u of a block's text. Such a break is
+        // <br>, as Breaks spells it: a \ there would end the block (a file's trailing spaces are
+        // layout) and read as a literal backslash; the reader drops the spaces after a <br>.
+        private static bool Tail(string text, int u)
+        {
+            for (var k = u + 1; k < text.Length; k++) if (text.Substring(k, 1) != ParaText.Line && text[k] != ' ') return false;
+            return true;
+        }
+
+        // The index of the last item of a block's text a backtick is written for: a ` or a
+        // character in code. -1 for none.
+        private static int Ticks(Flow flow, int from, int end, SpecTable specs)
+        {
+            var last = -1;
+            for (var i = from + 1; i < end; i++)
+            {
+                var item = flow.Items[i];
+                if (ParaText.IsText(item, specs) && item.Text != ParaText.Line && (item.Text == "`" || item.Props.Get(SpecTable.Code) != null)) last = i;
+            }
+
+            return last;
+        }
+
+        // The first character written after the text item at i, as far as flanking goes: the next
+        // text's, when it has the same marks and link (nothing is written between them); a * for
+        // anything else (a marker, a link's edge, an object or a line break: all punctuation);
+        // a space at the block's end when nothing closes there.
+        private static char After(Flow flow, int i, int end, SpecTable specs)
+        {
+            var look = flow.Items[i].Props;
+            for (var j = i + 1; j < end; j++)
+            {
+                var item = flow.Items[j];
+                if (item.Kind == ItemKind.Object && !specs.IsHidden(item.Props)) return '*';
+                if (!ParaText.IsText(item, specs)) continue;
+                var same = item.Text != ParaText.Line && item.Props.Get(SpecTable.Link) == look.Get(SpecTable.Link);
+                for (var m = 0; same && m < MarkKeys.Length; m++) same = (item.Props.Get(MarkKeys[m]) != null) == (look.Get(MarkKeys[m]) != null);
+                return same ? item.Text[0] : '*';
+            }
+
+            var marked = look.Get(SpecTable.Link) != null;
+            for (var m = 0; m < MarkKeys.Length; m++) marked = marked || look.Get(MarkKeys[m]) != null;
+            return marked ? '*' : ' ';
+        }
+
+        // Whether the text after the line break at item i goes on with mark key: the spaces that
+        // start it and its first other character all carry it, past more breaks. A mark kept open
+        // over a space without it would close before that space, at the line's start, and * and a
+        // space are a bullet. They also keep the open link: a link's edge closes every mark. An
+        // object or the block's end first: no.
+        private static bool Resumes(Flow flow, int i, int end, SpecTable specs, string key, string link)
+        {
+            for (var j = i + 1; j < end; j++)
+            {
+                var item = flow.Items[j];
+                if (item.Kind == ItemKind.Object && !specs.IsHidden(item.Props)) return false;
+                if (!ParaText.IsText(item, specs) || item.Text == ParaText.Line) continue;
+                var address = item.Props.Get(SpecTable.Link);
+                if (address != null && !SpecTable.SafeLink(address)) address = null;
+                if (item.Props.Get(key) == null || address != link) return false;
+                if (item.Text != " ") return true;
+            }
+
+            return false;
+        }
+
+        // The text of the code span that opens at item i: its characters with the same look, up to
+        // a line break, an object or the block's end.
+        private static string Held(Flow flow, int i, int end, SpecTable specs)
+        {
+            var held = "";
+            var look = flow.Items[i].Props;
+            for (var j = i; j < end; j++)
+            {
+                var item = flow.Items[j];
+                if (item.Kind == ItemKind.Object && !specs.IsHidden(item.Props)) break;
+                if (!ParaText.IsText(item, specs)) continue;
+                var same = item.Text != ParaText.Line && item.Props.Get(SpecTable.Link) == look.Get(SpecTable.Link);
+                for (var m = 0; same && m < MarkKeys.Length; m++) same = (item.Props.Get(MarkKeys[m]) != null) == (look.Get(MarkKeys[m]) != null);
+                if (!same) break;
+                held += item.Text;
+            }
+
+            return held;
+        }
+
+        // The reader; for a file it marks fences and front matter raw (source null), and ReadFile the rest.
+        private static Parsed Parse(string text, bool file)
+        {
+            var items = new List<Item>();
+            var blockAt = new List<int>();
+            var losses = new List<string>();
+            var lines = text.Split('\n');
+            string open = null;
+            var at = 0;
+            Props sized = null;
+            var sizedAt = 0;
+
+            // hard: the open text's last line ended in two spaces, a line break (CommonMark).
+            var hard = false;
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var line = lines[i];
+
+                // A table's sizes: a comment line right above a table belongs to its block.
+                int shut;
+                var table = Ordinal.IndexOf(line, SizesOpen, 0) == 0 && line.Length > SizesOpen.Length + 3 && line.Substring(line.Length - 3) == "-->" && i + 2 < lines.Length && (IsTable(lines[i + 1], lines[i + 2]) || HtmlRows(lines, i + 1, new List<string>(), out shut) != null);
+                if (table)
+                {
+                    sized = TableGrid.Read(line.Substring(SizesOpen.Length, line.Length - SizesOpen.Length - 3));
+                    sizedAt = at;
+                    at += line.Length + 1;
+                    continue;
+                }
+
+                // A table HtmlTable wrote: one block, from <table> to </table>.
+                var html = HtmlRows(lines, i, losses, out shut);
+                if (html != null)
+                {
+                    if (open != null) Inline(open, items, losses);
+                    open = null;
+                    blockAt.Add(sized != null ? sizedAt : at);
+                    items.Add(Item.OfBreak(Props.Empty));
+                    var wide = html[0].Count;
+                    var source = "";
+                    for (var r = 0; r < html.Count; r++)
+                    {
+                        if (html[r].Count > wide && !losses.Contains(TableCells)) losses.Add(TableCells);
+                        for (var c = 0; c < wide; c++) source += (c > 0 ? "\t" : r > 0 ? "\n" : "") + (c < html[r].Count ? html[r][c] : TableGrid.Empty);
+                    }
+
+                    for (; i <= shut; i++) at += lines[i].Length + 1;
+                    i--;
+                    items.Add(Item.OfObject(null, TableGrid.Type, sized ?? Props.Empty, source));
+                    sized = null;
+                    continue;
+                }
+
+                if (IsTable(line, i + 1 < lines.Length ? lines[i + 1] : null))
+                {
+                    if (open != null) Inline(open, items, losses);
+                    open = null;
+                    blockAt.Add(sized != null ? sizedAt : at);
+                    items.Add(Item.OfBreak(Props.Empty));
+                    var width = Cells(line).Count;
+                    var grid = Row(line, width, losses);
+                    at += line.Length + lines[i + 1].Length + 2;
+                    for (i += 2; i < lines.Length && lines[i].Length > 0 && lines[i][0] == '|'; i++)
+                    {
+                        grid += "\n" + Row(lines[i], width, losses);
+                        at += lines[i].Length + 1;
+                    }
+
+                    items.Add(Item.OfObject(null, TableGrid.Type, sized ?? Props.Empty, grid));
+                    sized = null;
+                    i--;
+                    continue;
+                }
+
+                // A fence (FenceOf) closes at a line of only its character, at least as many (CommonMark).
+                var fence = FenceOf(line);
+                fence = !file ? null : fence.Length > 0 ? fence : i == 0 && line == "---" ? line : null;
+                var close = i + 1;
+                while (fence != null && close < lines.Length && !(fence == "---" ? lines[close] == "---" || lines[close] == "..." : Shuts(lines[close], fence))) close++;
+                if (fence != null && !(line == Fence && i + 2 < lines.Length && lines[i + 1].Length > 0 && lines[i + 2] == "```") && (fence != "---" || close < lines.Length))
+                {
+                    if (open != null) Inline(open, items, losses);
+                    open = null;
+                    blockAt.Add(at);
+                    items.Add(Item.OfBreak(Props.Empty));
+                    items.Add(Item.OfObject(null, Raw, Props.Empty, null));
+                    for (; i <= close && i < lines.Length; i++) at += lines[i].Length + 1;
+                    i--;
+                    continue;
+                }
+
+                if (line == Fence && i + 2 < lines.Length && lines[i + 1].Length > 0 && lines[i + 2] == "```")
+                {
+                    if (open != null) Inline(open, items, losses);
+                    open = null;
+                    blockAt.Add(at);
+                    items.Add(Item.OfBreak(Props.Empty));
+                    items.Add(Item.OfObject(null, Smiles, Props.Empty, lines[i + 1]));
+                    at += line.Length + lines[i + 1].Length + 6;
+                    i += 2;
+                    continue;
+                }
+
+                // A file's trailing spaces and tabs are layout, and a continuation line's indent.
+                var length = line.Length;
+                while (file && length > 0 && (line[length - 1] == ' ' || line[length - 1] == '\t')) length--;
+                var head = new Markers(line.Substring(0, length));
+                var plain = !head.Marked && length > 0 && line != EmptyBlock;
+                if (open != null && plain)
+                {
+                    // A \ that ends a line, itself not escaped, is a line break (CommonMark's hard break).
+                    var slashes = 0;
+                    while (slashes < open.Length && open[open.Length - 1 - slashes] == '\\') slashes++;
+                    var joint = slashes % 2 == 1 || hard ? ParaText.Line : " ";
+                    if (slashes % 2 == 1) open = open.Substring(0, open.Length - 1);
+                    while (hard && open.Length > 0 && open[open.Length - 1] == ' ') open = open.Substring(0, open.Length - 1);
+                    open += joint + (file ? Ordinal.Trim(line) : line.Substring(0, length));
+                }
+                else
+                {
+                    if (open != null) Inline(open, items, losses);
+                    open = null;
+                    if (i == 0 || length > 0)
+                    {
+                        blockAt.Add(at);
+                        items.Add(Item.OfBreak(head.Shape));
+                        if (head.Shape.Get(SpecTable.Heading) != null) Inline(head.Rest, items, losses);
+                        else if (head.Marked ? head.Rest.Length > 0 : plain) open = head.Rest;
+                    }
+                }
+
+                hard = open != null && line.Length > 1 && line[line.Length - 1] == ' ' && line[line.Length - 2] == ' ';
+                at += line.Length + 1;
+            }
+
+            if (open != null) Inline(open, items, losses);
+            return new Parsed(items, blockAt, losses);
+        }
+
+        /// <summary>
+        /// The flow as Markdown. With its first break hidden, the text ahead of the first visible
+        /// break is block 1, and -1 stands for that block's break in the map and the blocks, as
+        /// in <see cref="ParaText.Starts"/>. Its shape is on that hidden break (<see cref="ParaText.Head"/>).
+        /// A link whose address is not http, https or mailto writes as its text, and a loss line
+        /// ("link javascript:"), as in HTML. Without a document, objects have no source.
+        /// </summary>
+        public static Written Write(Flow flow, SpecTable specs)
+        {
+            return Write(flow, specs, null);
+        }
+
+        /// <summary>As <see cref="Write(Flow, SpecTable)"/>, with each object's source from the flow it owns in <paramref name="doc"/>.</summary>
+        public static Written Write(Flow flow, SpecTable specs, Doc doc)
+        {
+            var starts = ParaText.Starts(flow, specs);
+            var text = new Chunks();
+            var content = new Chunks();
+            var map = new List<int>();
+            var losses = new List<string>();
+            var objects = new List<Item>();
+            var unclosed = "";
+            for (var b = 0; b < starts.Count; b++)
+            {
+                map.Add(starts[b]);
+                content.Add("\n");
+                var head = ParaText.Head(flow, starts[b], specs);
+                var shape = head < 0 ? Props.Empty : flow.Items[head].Props;
+                var align = shape.Get(SpecTable.Align);
+                if (align == "center" || align == "right") Lose(losses, "align", b + 1);
+                if (shape.Get(SpecTable.Level) != null && !IsList(shape)) Lose(losses, "indent", b + 1);
+
+                // lead: only spaces so far; number: spaces, then digits only (Escaped).
+                var line = "";
+                var lead = true;
+                var number = false;
+                var open = new List<int>();
+                string link = null;
+                var color = false;
+                var bang = false;
+                var end = ParaText.End(flow, starts[b], specs);
+                var alone = ParaText.Text(flow, starts[b], specs).Length == 1 && Prefix(shape).Length == 0;
+                var literals = new List<int>();
+                var delims = new List<int>();
+
+                // br: the last thing written is a line break (a <br>, or a \ that ends the line), or
+                // spaces left out after one. A CommonMark reader drops the spaces after a <br>, and
+                // those that start the line after a \ (the file reader trims that line, so a later
+                // Edit in a file was refused), so they are not written: they stay in the model,
+                // mapped to nothing, as a hidden item is, and the text reads back as written (PR #229
+                // review).
+                var br = false;
+
+                // unit: the index in the block's text; closer: what ends the code span the writer is in,
+                // null outside one; ticks: the last item a backtick is written for, so a ` ahead of it
+                // is escaped and never opens a code span.
+                var plain = ParaText.Text(flow, starts[b], specs);
+                var unit = -1;
+                string closer = null;
+                var ticks = Ticks(flow, starts[b], end, specs);
+                var titled = shape.Get(SpecTable.Heading) != null;
+                for (var i = starts[b] + 1; i < end; i++)
+                {
+                    var item = flow.Items[i];
+                    if (item.Kind == ItemKind.Object && !specs.IsHidden(item.Props))
+                    {
+                        unit++;
+                        var source = doc == null && item.Text != null ? item.Text : item.Type == TableGrid.Type ? TableGrid.Source(doc, flow.Path + "/" + item.Id, specs, Shows) : ParaText.Source(doc, flow.Path, item, specs);
+                        var form = Form(item, source, NextChar(flow, i, end, specs), alone, specs);
+                        if (form == null) Lose(losses, item.Type == Equation ? "equation" : item.Type == Note ? "notes" : item.Type, b + 1);
+                        if (form == null) continue;
+
+                        // A table's sizes ride in a comment line just above it, which a Markdown viewer hides.
+                        var sizes = item.Type != TableGrid.Type ? null : doc == null ? TableGrid.Sizes(item.Props) : TableGrid.Sizes(doc, flow.Path + "/" + item.Id, item, specs);
+                        if (sizes != null) form = SizesOpen + sizes + " -->\n" + form;
+
+                        // An object is never inside a link's brackets, nor marks a line's start.
+                        if (item.Props.Get("width") != null) Lose(losses, "image width", b + 1);
+                        if (doc != null && item.Type == TableGrid.Type && TableGrid.Of(doc, flow.Path + "/" + item.Id, specs).Spanned) Lose(losses, "table span", b + 1);
+                        line = Closed(line + (closer ?? ""), open, link);
+                        closer = null;
+                        lead = number = bang = br = false;
+                        link = null;
+                        if (form[0] == '$') delims.Add(line.Length);
+                        if (form[0] == '$') delims.Add(line.Length + form.Length - 1);
+                        line += form;
+                        map.Add(i);
+                        content.Add(ParaText.Island);
+                        objects.Add(Item.OfObject(item.Id, item.Type, item.Props, source));
+                        continue;
+                    }
+
+                    if (!ParaText.IsText(item, specs)) continue;
+
+                    // A line break ends a code span. It is a \ that ends the line, and the text after
+                    // it starts a line, so its markers are escaped. In a heading (one line), and when
+                    // only breaks follow it, it is <br>; a block of one break and no marker writes
+                    // nothing (the line <br> is the empty block).
+                    unit++;
+                    if (item.Text == ParaText.Line)
+                    {
+                        // A mark the text after a \ break does not go on with closes before the break:
+                        // its marker at the next line's start closes nothing (and * and a space are a bullet).
+                        var tail = Tail(plain, unit);
+                        line += closer ?? "";
+                        var goes = titled || tail;
+                        for (var k = open.Count - 1; !goes && k >= 0; k--)
+                        {
+                            if (Resumes(flow, i, end, specs, MarkKeys[open[k]], link)) continue;
+                            line = Shut(line, open[k]);
+                            open.RemoveAt(k);
+                        }
+
+                        line += !titled && !tail ? "\\\n" : plain.Length > 1 || Prefix(shape).Length > 0 ? "<br>" : "";
+                        br = true;
+                        closer = null;
+                        lead = !titled && !tail;
+                        number = false;
+                        map.Add(i);
+                        content.Add(item.Text);
+                        continue;
+                    }
+
+                    color = color || item.Props.Get(SpecTable.Color) != null;
+                    var address = item.Props.Get(SpecTable.Link);
+                    if (address != null && !SpecTable.SafeLink(address))
+                    {
+                        if (!losses.Contains(Html.LinkLoss(address))) losses.Add(Html.LinkLoss(address));
+                        address = null;
+                    }
+
+                    // A space right after a <br> (no code span or link edge first, which the reader
+                    // would stop at) is left out, as br says.
+                    if (br && item.Text == " " && item.Props.Get(SpecTable.Code) == null && address == link) continue;
+                    br = false;
+
+                    // The marks the character wants; a space never opens emphasis, but a space
+                    // in code does (a backtick comes first). A code span closes before any other look
+                    // changes, and opens again inside it.
+                    var coded = item.Props.Get(SpecTable.Code) != null;
+                    var wants = new List<int>();
+                    var same = true;
+                    for (var m = 0; m < CodeMark; m++)
+                    {
+                        if (item.Props.Get(MarkKeys[m]) != null && (m >= Emphasis || item.Text != " " || coded || open.Contains(m))) wants.Add(m);
+                        same = same && wants.Contains(m) == open.Contains(m);
+                    }
+
+                    if (closer != null && (!coded || !same || address != link))
+                    {
+                        line += closer;
+                        closer = null;
+                    }
+
+                    // A link closes the marks before its edge; they open again inside, or after it.
+                    if (address != link)
+                    {
+                        // A ! just ahead of a link would make it an image.
+                        if (bang && address != null) line = line.Substring(0, line.Length - 1) + "\\!";
+                        line = Closed(line, open, link) + (address != null ? "[" : "");
+                        link = address;
+                    }
+
+                    // Marks close last opened first. New ones open longest run first, so a shorter
+                    // one nests inside it; on a tie in Nesting's order (so text a person wrote as
+                    // <u>~~x~~</u> writes back as itself and stays editable).
+                    for (var k = open.Count - 1; k >= 0; k--)
+                    {
+                        if (wants.Contains(open[k])) continue;
+                        line = Shut(line, open[k]);
+                        open.RemoveAt(k);
+                    }
+
+                    var runs = new List<int>();
+                    for (var k = 0; k < wants.Count; k++) runs.Add(open.Contains(wants[k]) ? -1 : Run(flow, i, end, MarkKeys[wants[k]], specs));
+                    for (var next = Outer(wants, runs); next >= 0; next = Outer(wants, runs))
+                    {
+                        line = Put(line, line.Length, MarkOpens[wants[next]]);
+                        open.Add(wants[next]);
+                        runs[next] = -1;
+                    }
+
+                    // A code span opens innermost, with one backtick more than the longest run in its
+                    // text, and a space inside each end when it has more than one backtick or its text
+                    // starts and ends with a space (the reader drops one at each end).
+                    if (coded && closer == null)
+                    {
+                        var held = Held(flow, i, end, specs);
+                        var fence = "`";
+                        while (Ordinal.IndexOf(held, fence, 0) >= 0) fence += "`";
+                        var pad = fence.Length > 1 || (held[0] == ' ' && held[held.Length - 1] == ' ' && Ordinal.Trim(held).Length > 0) ? " " : "";
+                        line += fence + pad;
+                        closer = pad + fence;
+                    }
+
+                    if (item.Text == "$" && !coded) literals.Add(line.Length);
+                    bang = item.Text == "!" && !coded;
+                    // A < that would start a mark's tag or a <br> is escaped, a ~ beside another ~ (~~
+                    // is strikethrough), a ` a backtick follows or a code span's fence ends just before
+                    // (either would read as a code span's fence), and a _
+                    // that could open or close emphasis where it is written (snake_case stays).
+                    var tag = item.Text == "<" && (IsTag(plain, unit) >= 0 || Br(plain, unit) > 0);
+                    var tilde = item.Text == "~" && ((line.Length > 0 && line[line.Length - 1] == '~') || (unit + 1 < plain.Length && plain[unit + 1] == '~'));
+                    var tick = item.Text == "`" && (i < ticks || (line.Length > 0 && line[line.Length - 1] == '`' && (line.Length < 2 || line[line.Length - 2] != '\\')));
+                    var under = item.Text == "_" && Flanking(line.Length > 0 ? line[line.Length - 1] : ' ', After(flow, i, end, specs)) != 0;
+                    line += coded ? item.Text : tag || tilde || tick || under ? "\\" + item.Text : Escaped(item.Text, lead && (!titled || item.Text == "<"), number && !titled);
+                    number = (lead || number) && Digits.IndexOf(item.Text[0]) >= 0;
+                    lead = lead && item.Text == " ";
+                    map.Add(i);
+                    content.Add(item.Text);
+                }
+
+                line = Dollars(Closed(line + (closer ?? ""), open, link), literals, delims);
+                if (color) Lose(losses, "color", b + 1);
+                var prefix = Prefix(shape);
+                var style = Style(shape);
+                line = line.Length > 0 ? prefix + line + style : style.Length > 0 ? prefix + style.Substring(1) : prefix.Length > 0 ? prefix.Substring(0, prefix.Length - 1) : EmptyBlock;
+                text.Add((b == 0 ? "" : unclosed + "\n\n") + line);
+                unclosed = Unclosed(line);
+            }
+
+            return new Written(text.Text, content.Text, map, starts, losses, objects);
+        }
+
+        /// <summary>
+        /// A $ opens math when the next unit is neither a space nor a $; the reader also never opens
+        /// at one just after a bare $ that opened nothing (a run of them). Pandoc's rule, shared by
+        /// the writer and the reader.
+        /// </summary>
+        public static bool Opens(string text, int i)
+        {
+            return text[i] == '$' && i + 1 < text.Length && text[i + 1] != ' ' && text[i + 1] != '$';
+        }
+
+        /// <summary>A $ closes math when the unit before it is neither a space nor a \ and no digit follows it.</summary>
+        public static bool Closes(string text, int j)
+        {
+            return text[j] == '$' && j > 0 && text[j - 1] != ' ' && text[j - 1] != '\\' && (j + 1 == text.Length || Digits.IndexOf(text[j + 1]) < 0);
+        }
+
+        /// <summary>
+        /// The numbers of the blocks, counted from 1, whose items meet what <paramref name="touched"/>
+        /// holds in this flow. A block runs from its break to the next block's break, and the end
+        /// counts: a break typed at its end cuts it short, so it changed too. A block whose object's
+        /// own flow was touched (its source) changed too.
+        /// </summary>
+        public static List<int> BlocksUnder(Flow flow, SpecTable specs, Touched touched)
+        {
+            var blocks = new List<int>();
+            var starts = ParaText.Starts(flow, specs);
+            for (var b = 0; b < starts.Count; b++)
+            {
+                var end = b + 1 < starts.Count ? starts[b + 1] : flow.Items.Count;
+                var hit = touched.Has(flow.Path) && starts[b] < touched.To(flow.Path) && touched.From(flow.Path) <= end;
+                for (var i = starts[b] + 1; !hit && i < end; i++) hit = flow.Items[i].Kind == ItemKind.Object && touched.Within(flow.Path + "/" + flow.Items[i].Id);
+                if (hit) blocks.Add(b + 1);
+            }
+
+            return blocks;
+        }
+
+        // The heading level of a line: its leading #, when there are 1 to 6 of them and a space
+        // or the line's end comes next. 0 for any other line.
+        private static int Level(string line)
+        {
+            var hashes = 0;
+            while (hashes < line.Length && hashes < 7 && line.Substring(hashes, 1) == "#") hashes++;
+            return hashes >= 1 && hashes <= 6 && (hashes == line.Length || line.Substring(hashes, 1) == " ") ? hashes : 0;
+        }
+
+        // A heading's prefix: as many # as its level. "" for a paragraph, and for any level but
+        // "1" to "6", so such a value writes as a paragraph.
+        private static string Hashes(string level)
+        {
+            var n = level != null && level.Length == 1 ? "123456".IndexOf(level[0]) + 1 : 0;
+            return "######".Substring(0, n);
+        }
+
+        // The length of a list marker at i of a line: -, * or +, or 1 to 9 digits and a dot. A
+        // space or the line's end comes next. 0 for none.
+        private static int Marker(string line, int i)
+        {
+            var n = 0;
+            while (i + n < line.Length && n < 10 && Digits.IndexOf(line[i + n]) >= 0) n++;
+            n = n >= 1 && n <= 9 && i + n < line.Length && (line[i + n] == '.' || line[i + n] == ')') ? n + 1 : 0;
+            if (i < line.Length && "-*+".IndexOf(line[i]) >= 0) n = 1;
+            return n > 0 && (i + n == line.Length || line[i + n] == ' ') ? n : 0;
+        }
+
+        // A block's markers, each with its space: "> "; the list's indent (two spaces a level) and
+        // "- ", "1. " or, for a ")" suffix, "1) "; a heading's # and " ". A list type or heading
+        // level the reader does not read writes none.
+        internal static string Prefix(Props shape)
+        {
+            var list = shape.Get(SpecTable.List);
+            var hashes = Hashes(shape.Get(SpecTable.Heading));
+            var indent = "";
+            for (var l = SpecTable.LevelOf(shape.Get(SpecTable.Level)); l > 1; l--) indent += "  ";
+            return (shape.Get(SpecTable.Quote) != null ? "> " : "")
+                + (IsList(shape) ? indent + (list == "bullet" ? "- " : SpecTable.SuffixOf(list) == ")" ? "1) " : "1. ") : "")
+                + (hashes.Length > 0 ? hashes + " " : "");
+        }
+
+        // A numbered style Markdown lacks (a counter but 1, or no suffix), as a comment that ends
+        // the item's line: " <!-- list: a) -->". "" for any other block.
+        private static string Style(Props shape)
+        {
+            var list = shape.Get(SpecTable.List);
+            return SpecTable.Ordered(list) && list != "number" && list != "1)" ? " " + ListOpen + list + " -->" : "";
+        }
+
+        private static bool IsList(Props shape)
+        {
+            return SpecTable.IsList(shape.Get(SpecTable.List));
+        }
+
+        // The closing line, after a line feed, that a block opening a fence lacks; "" for any other
+        // block. Written only ahead of a next block, so it never reads as code.
+        private static string Unclosed(string block)
+        {
+            var start = Ordinal.Trim(block);
+            var fence = FenceOf(start.IndexOf('\n') < 0 ? start : start.Substring(0, start.IndexOf('\n')));
+            return fence.Length > 0 && (start.IndexOf('\n') < 0 || !Shuts(start.Substring(start.LastIndexOf('\n') + 1), fence)) ? "\n" + fence : "";
+        }
+
+        // The fence a line opens: its run of three or more ` or ~; "" for none. A backtick
+        // fence's info string holds no backtick, or the line opens no fence (CommonMark 4.5; PR #229
+        // review: such a line swallowed the rest of the file as code).
+        private static string FenceOf(string line)
+        {
+            var start = Ordinal.Trim(line);
+            var run = 0;
+            while (run < start.Length && (start[0] == '`' || start[0] == '~') && start[run] == start[0]) run++;
+            if (run < 3 || (start[0] == '`' && Ordinal.IndexOf(start, "`", run) >= 0)) return "";
+            return start.Substring(0, run);
+        }
+
+        // Where the code span whose backtick run starts at i ends, past a closing run of as many
+        // backticks; -1 for none (CommonMark).
+        private static int Code(string text, int i)
+        {
+            var run = Run(text, i);
+            for (var j = i + run; j < text.Length; j += Run(text, j) > 0 ? Run(text, j) : 1) if (Run(text, j) == run) return j + run;
+            return -1;
+        }
+
+        private static int Run(string text, int i)
+        {
+            var run = 0;
+            while (i + run < text.Length && text[i + run] == '`') run++;
+            return run;
+        }
+
+        // True when the line closes the fence: only its character, at least as many.
+        private static bool Shuts(string line, string fence)
+        {
+            return Ordinal.Trim(line).Length >= fence.Length && Ordinal.Trim(line).Replace(fence.Substring(0, 1), "").Length == 0;
+        }
+
+        // The line with the runs open at a link's edge, an object or the block's end closed: the
+        // marks, last opened first (Shut), then the link. Empties open.
+        private static string Closed(string line, List<int> open, string link)
+        {
+            for (var k = open.Count - 1; k >= 0; k--) line = Shut(line, open[k]);
+            open.Clear();
+            return line + (link != null ? "](" + Url(link) + ")" : "");
+        }
+
+        // The line with mark m closed: emphasis before the spaces that end it (a marker beside a
+        // space does not close), a tag at the end.
+        private static string Shut(string line, int m)
+        {
+            var cut = line.Length;
+            while (m < Emphasis && cut > 0 && line[cut - 1] == ' ') cut--;
+            return Put(line, cut, MarkShuts[m]);
+        }
+
+        // The line with a marker put in at the index at. A bare ~ just before a ~~ is escaped: ~~~ is not one.
+        private static string Put(string line, int at, string marker)
+        {
+            var bare = marker[0] == '~' && at > 0 && line[at - 1] == '~';
+            var slashes = 0;
+            while (bare && at - 2 - slashes >= 0 && line[at - 2 - slashes] == '\\') slashes++;
+            bare = bare && slashes % 2 == 0;
+            return bare ? line.Substring(0, at - 1) + "\\~" + marker + line.Substring(at) : line.Substring(0, at) + marker + line.Substring(at);
+        }
+
+        // An object's Markdown, or null when the text cannot hold it. An equation whose source
+        // the reader would read back the same: not empty, no space at its ends, no $, no \ at its
+        // end, and no digit as the next character. A SMILES alone in a paragraph with no markers,
+        // with a source of one line and no backtick. An image with a safe src. A table alone in
+        // such a paragraph, with a row and a column. A note never. A locked object (raw) is its source.
+        private static string Form(Item item, string source, string next, bool alone, SpecTable specs)
+        {
+            if (item.Props.Get(SpecTable.Locked) != null) return source != null && source.Length > 0 ? source : null;
+            if (item.Type == TableGrid.Type) return alone && source != null ? Pipe(source, specs) ?? HtmlTable(source, specs) : null;
+            var last = source.Length > 0 ? source[source.Length - 1] : ' ';
+            if (item.Type == Equation && source.Length > 0 && source[0] != ' ' && last != ' ' && last != '\\' && source.IndexOf('$') < 0 && (next.Length == 0 || Digits.IndexOf(next[0]) < 0)) return "$" + source + "$";
+            if (item.Type == Smiles && alone && source.Length > 0 && source.IndexOf('`') < 0) return Fence + "\n" + source + "\n```";
+            var src = item.Props.Get("src");
+            if (item.Type != Image || src == null || !SpecTable.SafeImage(src)) return null;
+
+            var alt = item.Props.Get("alt") ?? "";
+            var written = "";
+            for (var i = 0; i < alt.Length; i++) written += ("\\[]".IndexOf(alt[i]) >= 0 ? "\\" : "") + alt.Substring(i, 1);
+            return "![" + written + "](" + Url(src) + ")";
+        }
+
+        // A table's grid source as a pipe table: row 1, the delimiter line, then the other
+        // rows. A cell is its one paragraph's Markdown between "| " and " |", a line break as <br>
+        // and | as \|. Null when a cell has more than one paragraph or a shaped one (a heading, a
+        // list, a quote): HtmlTable writes that table.
+        private static string Pipe(string source, SpecTable specs)
+        {
+            var rows = source.Split('\n');
+            var text = "";
+            for (var r = 0; r < rows.Length; r++)
+            {
+                var cells = rows[r].Split('\t');
+                var line = "|";
+                var rule = "|";
+                for (var c = 0; c < cells.Length; c++)
+                {
+                    var items = TableGrid.Items(cells[c]);
+                    var paragraphs = 0;
+                    for (var i = 0; i < items.Count; i++) if (items[i].Kind == ItemKind.Break) paragraphs++;
+                    if (paragraphs > 1 || Prefix(items[0].Props).Length > 0) return null;
+                    var cell = CellText(items, specs).Replace("\\\n", "<br>").Replace("|", "\\|");
+                    line += " " + cell + " |";
+                    rule += " --- |";
+                }
+
+                text += (r == 0 ? "" : "\n") + line + (r == 0 ? "\n" + rule : "");
+            }
+
+            return text;
+        }
+
+        // A table's grid source as an HTML table whose cells hold Markdown blocks, apart by blank
+        // lines, as GitHub and CommonMark viewers show them: <table>, then per row <tr>, its cells
+        // and </tr>, then </table>, each on a line of its own. A cell is <td>, a blank line, its
+        // blocks, a blank line and </td>; an empty one is <td></td>. Row 1 is a row like the rest.
+        private static string HtmlTable(string source, SpecTable specs)
+        {
+            var text = "<table>";
+            var rows = source.Split('\n');
+            for (var r = 0; r < rows.Length; r++)
+            {
+                text += "\n<tr>";
+                var cells = rows[r].Split('\t');
+                for (var c = 0; c < cells.Length; c++)
+                {
+                    var cell = CellText(TableGrid.Items(cells[c]), specs);
+                    text += cell.Length == 0 ? "\n<td></td>" : "\n<td>\n\n" + cell + "\n\n</td>";
+                }
+
+                text += "\n</tr>";
+            }
+
+            return text + "\n</table>";
+        }
+
+        // A cell's items as Markdown blocks, as Write writes a flow: "" for one empty paragraph.
+        private static string CellText(List<Item> items, SpecTable specs)
+        {
+            if (items.Count == 1 && items[0].Props.Count == 0) return "";
+            var flow = new Flow("cell");
+            flow.Items.Clear();
+            flow.Items.AddRange(items);
+            return Write(flow, specs, null).Text;
+        }
+
+        // A cell's Markdown as its code (TableGrid.Code): its blocks, read as Read reads text. An
+        // object in it is left out, with a loss line: a cell holds text only.
+        private static string CellCode(string text, List<string> losses)
+        {
+            var read = Parse(text, false);
+            var items = new List<Item>();
+            for (var i = 0; i < read.Items.Count; i++) if (read.Items[i].Kind != ItemKind.Object) items.Add(read.Items[i]);
+            if (items.Count < read.Items.Count && !losses.Contains(CellObject)) losses.Add(CellObject);
+            for (var i = 0; i < read.Losses.Count; i++) if (!losses.Contains(read.Losses[i])) losses.Add(read.Losses[i]);
+            if (items.Count == 0) items.Add(Item.OfBreak(Props.Empty));
+            return TableGrid.Code(items);
+        }
+
+        // A pipe cell's text as its code: one paragraph, a <br> not escaped a line break.
+        private static string PipeCode(string cell, List<string> losses)
+        {
+            var text = "";
+            for (var i = 0; i < cell.Length; i++)
+            {
+                if (cell[i] == '\\' && i + 1 < cell.Length) text += cell.Substring(i++, 2);
+                else if (Ordinal.IndexOf(cell, "<br>", i) == i) { text += ParaText.Line; i += 3; }
+                else text += cell.Substring(i, 1);
+            }
+
+            var items = new List<Item> { Item.OfBreak(Props.Empty) };
+            var before = losses.Count;
+            Inline(text, items, losses);
+            var kept = new List<Item>();
+            for (var i = 0; i < items.Count; i++) if (items[i].Kind != ItemKind.Object) kept.Add(items[i]);
+            if (kept.Count < items.Count && !losses.Contains(CellObject)) losses.Add(CellObject);
+            return TableGrid.Code(kept);
+        }
+
+        // The rows of an HTML table HtmlTable writes, from line start: each a list of cell codes.
+        // Null when the lines are not exactly that shape. end is the line of </table>.
+        private static List<List<string>> HtmlRows(string[] lines, int start, List<string> losses, out int end)
+        {
+            end = -1;
+            if (start >= lines.Length || lines[start] != "<table>") return null;
+            var rows = new List<List<string>>();
+            var i = start + 1;
+            while (i < lines.Length && lines[i] == "<tr>")
+            {
+                var row = new List<string>();
+                for (i++; i < lines.Length && lines[i] != "</tr>"; i++)
+                {
+                    if (lines[i] == "<td></td>")
+                    {
+                        row.Add(TableGrid.Empty);
+                        continue;
+                    }
+
+                    var close = i + 1;
+                    while (close < lines.Length && lines[close] != "</td>") close++;
+                    if (lines[i] != "<td>" || close >= lines.Length || close < i + 4 || lines[i + 1].Length > 0 || lines[close - 1].Length > 0) return null;
+                    var body = "";
+                    for (var k = i + 2; k < close - 1; k++) body += (k > i + 2 ? "\n" : "") + lines[k];
+                    row.Add(CellCode(body, losses));
+                    i = close;
+                }
+
+                if (i >= lines.Length || row.Count == 0) return null;
+                rows.Add(row);
+                i++;
+            }
+
+            if (i >= lines.Length || lines[i] != "</table>" || rows.Count == 0) return null;
+            end = i;
+            return rows;
+        }
+
+        // True when a line and the one after it start a pipe table: a row with cells, then a delimiter line.
+        private static bool IsTable(string line, string next)
+        {
+            return line.Length > 0 && line[0] == '|' && Cells(line).Count > 0 && next != null && IsRule(next);
+        }
+
+        // A pipe-table line's cells (GFM). It splits at each | that is not escaped, past the
+        // first and before a last one; a cell loses one space at each end. \| is a |; any other
+        // backslash and the character after it stay as they are, for the cell's inline Markdown.
+        private static List<string> Cells(string line)
+        {
+            var cells = new List<string>();
+            var cell = "";
+            for (var i = 1; i < line.Length; i++)
+            {
+                if (line[i] == '\\' && i + 1 < line.Length)
+                {
+                    cell += line[i + 1] == '|' ? "|" : line.Substring(i, 2);
+                    i++;
+                }
+                else if (line[i] != '|')
+                {
+                    cell += line.Substring(i, 1);
+                }
+                else
+                {
+                    cells.Add(Unpadded(cell));
+                    cell = "";
+                }
+            }
+
+            if (Ordinal.Trim(cell).Length > 0) cells.Add(Unpadded(cell));
+            return cells;
+        }
+
+        // A cell without one space at each end.
+        private static string Unpadded(string cell)
+        {
+            var from = cell.Length > 0 && cell[0] == ' ' ? 1 : 0;
+            var to = cell.Length > from && cell[cell.Length - 1] == ' ' ? cell.Length - 1 : cell.Length;
+            return cell.Substring(from, to - from);
+        }
+
+        // A pipe-table line as a grid row of width cell codes: padded with empty ones, and cut, with the
+        // loss line TableCells, past width.
+        private static string Row(string line, int width, List<string> losses)
+        {
+            var cells = Cells(line);
+            if (cells.Count > width && !losses.Contains(TableCells)) losses.Add(TableCells);
+            var row = "";
+            for (var c = 0; c < width; c++) row += (c > 0 ? "\t" : "") + (c < cells.Count ? PipeCode(cells[c], losses) : TableGrid.Empty);
+            return row;
+        }
+
+        // A pipe table's delimiter line: cells of dashes, each with a colon at either end or none.
+        private static bool IsRule(string line)
+        {
+            var cells = line.Length > 0 && line[0] == '|' ? Cells(line) : new List<string>();
+            for (var c = 0; c < cells.Count; c++)
+            {
+                var rule = Ordinal.Trim(cells[c]);
+                if (rule.Length == 0 || !SpecTable.Only(rule, 0, ":-") || rule.IndexOf('-') < 0) return false;
+            }
+
+            return cells.Count > 0;
+        }
+
+        // The first visible character after item i of the paragraph, past any objects; "" for none.
+        private static string NextChar(Flow flow, int i, int end, SpecTable specs)
+        {
+            for (var j = i + 1; j < end; j++) if (ParaText.IsText(flow.Items[j], specs)) return flow.Items[j].Text;
+            return "";
+        }
+
+        // Each literal $ the reader could take as opening math gets a \, from the right: one
+        // that touches an equation's $, or one where Opens holds and a later $ of the line Closes.
+        // Opens looks only to the right, at text already final.
+        private static string Dollars(string line, List<int> literals, List<int> delims)
+        {
+            for (var n = literals.Count - 1; n >= 0; n--)
+            {
+                var p = literals[n];
+                var escape = delims.Contains(p - 1) || delims.Contains(p + 1);
+                for (var j = p + 1; !escape && Opens(line, p) && j < line.Length; j++) escape = Closes(line, j);
+                if (escape) line = line.Substring(0, p) + "\\" + line.Substring(p);
+            }
+
+            return line;
+        }
+
+        // A link's address as the reader takes it back: with \ ( and ) escaped.
+        private static string Url(string address)
+        {
+            var url = "";
+            for (var i = 0; i < address.Length; i++)
+            {
+                var unit = address.Substring(i, 1);
+                url += "\\()".IndexOf(address[i]) >= 0 ? "\\" + unit : unit;
+            }
+
+            return url;
+        }
+
+        // Adds a block to the loss line of a look: "align: block 6", then "align: blocks 2, 6".
+        private static void Lose(List<string> losses, string look, int block)
+        {
+            for (var i = 0; i < losses.Count; i++)
+            {
+                if (Ordinal.IndexOf(losses[i], look + ": ", 0) != 0) continue;
+                losses[i] = losses[i].Replace(": block ", ": blocks ") + ", " + block.ToString();
+                return;
+            }
+
+            losses.Add(look + ": block " + block.ToString());
+        }
+
+        // A paragraph's text as characters, after its markers. As in CommonMark, \x is a literal x
+        // when x is ASCII punctuation; a \ before anything else, or at the end, is itself.
+        // ** turns bold on and off; with an odd number of them, the last one is literal. * (italic)
+        // and ~~ (strikethrough) open before a character that is not a space when a closer comes
+        // later, and close after one; <u> <sup> <sub> <mark> open when their closing tag comes
+        // later. A marker that does neither is its text. A run of backticks with a run as long
+        // later is a code span: its text is code. A <br> (or <br/>, <br />) is a line break.
+        // [text](address) is a link when a ] that is no escape ends the text, a ( comes right
+        // after it and a ) ends the address, with ( and ) inside it in pairs. A blank address
+        // leaves the text plain; one that is not http, https or mailto too, with a loss line.
+        // ![alt](src) with a src is an image when it is safe, else nothing and the loss line
+        // ImageSrc. A $ that Opens, not just after a bare $ that opened nothing, starts an
+        // equation whose source runs raw to the first $ that Closes. Objects take no look.
+        // The text is cleaned first, as all text entering the model is.
+        private static void Inline(string text, List<Item> items, List<string> losses)
+        {
+            text = ParaText.Plain(ParaText.Clean(text));
+
+            // units: each a character, null for a marker or ParaText.Island for the next of
+            // objects; links: the address it is in, or null. dollar: the last unit was a bare $.
+            // tokens: a marker unit's IsToken, else -1.
+            var units = new List<string>();
+            var tokens = new List<int>();
+            var flanks = new List<int>();
+            var links = new List<string>();
+            var objects = new List<Item>();
+            string link = null;
+            var close = -1;
+            var end = -1;
+            var dollar = false;
+            var i = 0;
+            while (i < text.Length)
+            {
+                if (i == close)
+                {
+                    i = end + 1;
+                    close = -1;
+                    link = null;
+                    continue;
+                }
+
+                // An image, or an equation: one object unit; an unsafe image, none.
+                var shut = close < 0 && text[i] == '!' && i + 1 < text.Length && text[i + 1] == '[' ? Close(text, i + 1) : -1;
+                var stop = shut < 0 ? -1 : End(text, shut + 1);
+                var src = stop < 0 ? "" : Unescaped(text.Substring(shut + 2, stop - shut - 2));
+                var next = -1;
+                Item found = null;
+                if (Ordinal.Trim(src).Length > 0)
+                {
+                    var alt = Unescaped(text.Substring(i + 2, shut - i - 2));
+                    if (SpecTable.SafeImage(src)) found = Item.OfObject(null, Image, Props.Empty.With("src", src).With("alt", ParaText.Alt(alt)), "");
+                    else if (!losses.Contains(ImageSrc)) losses.Add(ImageSrc);
+                    next = stop + 1;
+                }
+                else if (!dollar && Opens(text, i))
+                {
+                    var j = i + 1;
+                    while (j < text.Length && !Closes(text, j)) j++;
+                    if (j < text.Length) found = Item.OfObject(null, Equation, Props.Empty, text.Substring(i + 1, j - i - 1));
+                    next = j < text.Length ? j + 1 : -1;
+                }
+
+                dollar = false;
+                if (found != null) objects.Add(found);
+                if (found != null) units.Add(ParaText.Island);
+                if (found != null) links.Add(null);
+                if (next >= 0) i = next;
+                if (next >= 0) continue;
+
+                // A code span: its text is code, with no markup and no escape inside it, less a space
+                // at each end when it has both and is not all spaces (CommonMark).
+                var code = text[i] != '`' || (i > 0 && text[i - 1] == '`') ? -1 : Code(text, i);
+                if (close >= 0 && code > close) code = -1;
+                if (code >= 0)
+                {
+                    var run = Run(text, i);
+                    var held = text.Substring(i + run, code - run - i - run);
+                    if (held.Length > 1 && held[0] == ' ' && held[held.Length - 1] == ' ' && Ordinal.Trim(held).Length > 0) held = held.Substring(1, held.Length - 2);
+                    Toggle(units, tokens, flanks, links, 2 * CodeMark, link);
+                    for (var c = 0; c < held.Length; c++) units.Add(held.Substring(c, 1));
+                    for (var k = links.Count; k < units.Count; k++) links.Add(link);
+                    Toggle(units, tokens, flanks, links, 2 * CodeMark + 1, link);
+                    i = code;
+                    continue;
+                }
+
+                // A <br> is a line break; the spaces after it go.
+                var br = Br(text, i);
+                if (br > 0)
+                {
+                    units.Add(ParaText.Line);
+                    links.Add(link);
+                    i += br;
+                    while (i < text.Length && text[i] == ' ' && i != close) i++;
+                    continue;
+                }
+
+                if (close < 0 && text[i] == '[')
+                {
+                    close = Close(text, i);
+                    end = close < 0 ? -1 : End(text, close + 1);
+                    if (end >= 0)
+                    {
+                        var address = Unescaped(text.Substring(close + 2, end - close - 2));
+                        var blank = Ordinal.Trim(address).Length == 0;
+                        link = !blank && SpecTable.SafeLink(address) ? address : null;
+                        if (!blank && link == null && !losses.Contains(Html.LinkLoss(address))) losses.Add(Html.LinkLoss(address));
+                        i++;
+                        continue;
+                    }
+
+                    close = -1;
+                }
+
+                var token = IsToken(text, i);
+                for (var k = tokens.Count; k < units.Count; k++) tokens.Add(-1);
+                for (var k = flanks.Count; k < units.Count; k++) flanks.Add(0);
+                units.Add(token >= 0 ? null : text.Substring(Width(text, i) == 2 ? i + 1 : i, 1));
+                tokens.Add(token);
+                flanks.Add(Flank(text, i, Width(text, i)));
+                links.Add(link);
+                dollar = text[i] == '$';
+                i += Width(text, i);
+            }
+
+            for (var k = tokens.Count; k < units.Count; k++) tokens.Add(-1);
+            var toggles = Toggles(tokens, flanks);
+            var on = new bool[MarkOpens.Length];
+            var n = 0;
+            for (var u = 0; u < units.Count; u++)
+            {
+                var look = Props.Empty.With(SpecTable.Link, links[u]);
+                for (var m = 0; m < MarkOpens.Length; m++)
+                {
+                    if (on[m]) look = look.With(ReadKeys[m], SpecTable.On);
+                }
+
+                if (units[u] == ParaText.Island)
+                {
+                    items.Add(objects[n++]);
+                }
+                else if (units[u] != null)
+                {
+                    // A line break is never code: the writer ends a code span before it.
+                    items.Add(Item.OfChar(units[u], units[u] == ParaText.Line ? look.With(SpecTable.Code, null) : look));
+                }
+                else if (toggles[u])
+                {
+                    on[tokens[u] / 2] = !on[tokens[u] / 2];
+                }
+                else
+                {
+                    var literal = tokens[u] % 2 == 0 ? MarkOpens[tokens[u] / 2] : MarkShuts[tokens[u] / 2];
+                    for (var c = 0; c < literal.Length; c++) items.Add(Item.OfChar(literal.Substring(c, 1), look));
+                }
+            }
+        }
+
+        // A marker unit for a code span's edge: the token, after the lists catch up with the units.
+        private static void Toggle(List<string> units, List<int> tokens, List<int> flanks, List<string> links, int token, string link)
+        {
+            for (var k = tokens.Count; k < units.Count; k++) tokens.Add(-1);
+            for (var k = flanks.Count; k < units.Count; k++) flanks.Add(0);
+            units.Add(null);
+            tokens.Add(token);
+            flanks.Add(0);
+            links.Add(link);
+        }
+
+        // Which marker units turn their mark on or off (Inline). Bold: all of its markers but an
+        // odd last one. Emphasis: an opener (flank 1) with a closer (flank 2) later; while on, the
+        // next closer (__ and _ too, by their own flanks). A tag: an opening tag with its closing
+        // tag later; while on, that closing tag. A code span's edges always (Inline matched them).
+        private static bool[] Toggles(List<int> tokens, List<int> flanks)
+        {
+            var toggles = new bool[tokens.Count];
+            var bolds = 0;
+            for (var u = 0; u < tokens.Count; u++)
+            {
+                if (tokens[u] == 0) bolds++;
+            }
+
+            bolds -= bolds % 2;
+            for (var m = 0; m < MarkOpens.Length; m++)
+            {
+                var flanked = m < Emphasis || m >= Underscore;
+                var on = false;
+                for (var u = 0; u < tokens.Count; u++)
+                {
+                    if (tokens[u] < 0 || tokens[u] / 2 != m) continue;
+                    if (m == CodeMark)
+                    {
+                        toggles[u] = true;
+                        continue;
+                    }
+
+                    if (m == 0)
+                    {
+                        toggles[u] = bolds-- > 0;
+                        continue;
+                    }
+
+                    var opens = flanked ? (flanks[u] & 1) != 0 : tokens[u] % 2 == 0;
+                    var closes = flanked ? (flanks[u] & 2) != 0 : tokens[u] % 2 == 1;
+                    if (on)
+                    {
+                        toggles[u] = closes;
+                        on = !closes;
+                        continue;
+                    }
+
+                    var later = false;
+                    for (var v = u + 1; opens && !later && v < tokens.Count; v++) later = tokens[v] >= 0 && tokens[v] / 2 == m && (flanked ? (flanks[v] & 2) != 0 : tokens[v] % 2 == 1);
+                    toggles[u] = opens && later;
+                    on = toggles[u];
+                }
+            }
+
+            return toggles;
+        }
+
+        // 1 when the token at i of width w may open emphasis (a character that is not a space
+        // follows), plus 2 when it may close it (one precedes). A _ or __ by Flanking.
+        private static int Flank(string text, int i, int w)
+        {
+            if (text[i] == '_') return Flanking(i > 0 ? text[i - 1] : ' ', i + w < text.Length ? text[i + w] : ' ');
+            return (i + w < text.Length && text[i + w] != ' ' ? 1 : 0) + (i > 0 && text[i - 1] != ' ' ? 2 : 0);
+        }
+
+        // CommonMark's rule for a _ run between prev and next (a space for the line's edge): 1
+        // when it may open (left-flanking, and not right-flanking or after punctuation), plus 2
+        // when it may close. So snake_case and 2_000 stay text. ASCII punctuation only.
+        private static int Flanking(char prev, char next)
+        {
+            var blankBefore = prev <= ' ';
+            var blankAfter = next <= ' ';
+            var markBefore = Punctuation.IndexOf(prev) >= 0;
+            var markAfter = Punctuation.IndexOf(next) >= 0;
+            var left = !blankAfter && (!markAfter || blankBefore || markBefore);
+            var right = !blankBefore && (!markBefore || blankAfter || markAfter);
+            return (left && (!right || markBefore) ? 1 : 0) + (right && (!left || markAfter) ? 2 : 0);
+        }
+
+        // The ] that ends a link's text from the [ at i, when a ( comes right after it: its index.
+        // -1 when another [ or the text's end comes first, or no ( follows.
+        private static int Close(string text, int i)
+        {
+            for (var j = i + 1; j < text.Length; j += Width(text, j))
+            {
+                if (text[j] == '[') return -1;
+                if (text[j] == ']') return j + 1 < text.Length && text[j + 1] == '(' ? j : -1;
+            }
+
+            return -1;
+        }
+
+        // The ) that ends the address whose ( is at from, with ( and ) inside it in pairs. -1 for none.
+        private static int End(string text, int from)
+        {
+            var depth = 0;
+            for (var j = from; j < text.Length; j += Width(text, j))
+            {
+                if (text[j] == '(') depth++;
+                if (text[j] == ')' && --depth == 0) return j;
+            }
+
+            return -1;
+        }
+
+        // Text with each escape as the character it stands for.
+        private static string Unescaped(string text)
+        {
+            var plain = "";
+            for (var i = 0; i < text.Length; i++)
+            {
+                if (IsEscape(text, i)) i++;
+                plain += text.Substring(i, 1);
+            }
+
+            return plain;
+        }
+
+        // How many units the token at i takes: 2 for an escape, a marker's length, else 1.
+        private static int Width(string text, int i)
+        {
+            var token = IsToken(text, i);
+            return IsEscape(text, i) ? 2 : token < 0 ? 1 : token % 2 == 0 ? MarkOpens[token / 2].Length : MarkShuts[token / 2].Length;
+        }
+
+        // A \ before ASCII punctuation, which stands for that character.
+        private static bool IsEscape(string text, int i)
+        {
+            return text[i] == '\\' && i + 1 < text.Length && Punctuation.IndexOf(text[i + 1]) >= 0;
+        }
+
+        // The marker at i: 2 m for mark m's opening marker, 2 m + 1 for its closing one (a closing
+        // tag), else -1. ** is read before *, __ before _. A backtick is none: Inline reads code
+        // spans.
+        private static int IsToken(string text, int i)
+        {
+            for (var m = 0; m < CodeMark; m++)
+            {
+                if (Ordinal.At(text, MarkOpens[m], i)) return 2 * m;
+                if (m >= Emphasis && Ordinal.At(text, MarkShuts[m], i)) return 2 * m + 1;
+            }
+
+            if (Ordinal.At(text, "__", i)) return 2 * Underscore;
+            return text[i] == '_' ? 2 * Underscore + 2 : -1;
+        }
+
+        // The mark whose tag starts the text at i, or -1 (the writer escapes its <).
+        private static int IsTag(string text, int i)
+        {
+            var token = IsToken(text, i);
+            return token >= 2 * Emphasis && token < 2 * CodeMark ? token / 2 : -1;
+        }
+
+        // One character as Markdown. \ * [ and ] always. After only spaces in the block's text
+        // (lead), # < - + and > would begin a marker or the empty block's <br>; after spaces and
+        // digits (number), a dot would end a number's marker. Looked up by code unit: a .NET
+        // string search is by culture, and finds a soft hyphen in any text.
+        private static string Escaped(string unit, bool lead, bool number)
+        {
+            var c = unit[0];
+            var escape = "\\*[]".IndexOf(c) >= 0 || (lead && "#<-+>".IndexOf(c) >= 0) || (number && (c == '.' || c == ')'));
+            return escape ? "\\" + unit : unit;
+        }
+
+        // The markers at the start of a line, as Read takes them: the shape they give, the text
+        // after them, and whether there was any.
+        private sealed class Markers
+        {
+            public readonly Props Shape;
+            public readonly string Rest;
+            public readonly bool Marked;
+
+            // Where the text after the markers starts.
+            public readonly int At;
+
+            public Markers(string line)
+            {
+                var shape = Props.Empty;
+                var at = 0;
+                if (line.Length > 0 && line[0] == '>')
+                {
+                    shape = shape.With(SpecTable.Quote, SpecTable.On);
+                    at = line.Length > 1 && line[1] == ' ' ? 2 : 1;
+                }
+
+                var spaces = 0;
+                while (at + spaces < line.Length && line[at + spaces] == ' ') spaces++;
+                var marker = Marker(line, at + spaces);
+                if (marker > 0)
+                {
+                    var level = (spaces - spaces % 2) / 2 + 1;
+                    shape = shape.With(SpecTable.List, "-*+".IndexOf(line[at + spaces]) >= 0 ? "bullet" : line[at + spaces + marker - 1] == ')' ? "1)" : "number")
+                        .With(SpecTable.Level, SpecTable.LevelValue(level));
+                    at = Math.Min(at + spaces + marker + 1, line.Length);
+                }
+
+                // A numbered item's style comment ends its line (Style): it gives the style.
+                var end = line.Length;
+                var open = Ordinal.IndexOf(line, ListOpen, at);
+                var style = open >= at && open + ListOpen.Length <= line.Length - 4 && Ordinal.IndexOf(line, " -->", open) == line.Length - 4 ? line.Substring(open + ListOpen.Length, line.Length - 4 - open - ListOpen.Length) : null;
+                if (SpecTable.Ordered(shape.Get(SpecTable.List)) && SpecTable.Ordered(style) && (open == at || line[open - 1] == ' '))
+                {
+                    shape = shape.With(SpecTable.List, style);
+                    end = open == at ? at : open - 1;
+                }
+
+                var hashes = Level(line.Substring(at));
+                if (hashes > 0)
+                {
+                    shape = shape.With(SpecTable.Heading, hashes.ToString());
+                    at = Math.Min(at + hashes + 1, line.Length);
+                }
+
+                this.Shape = shape;
+                this.Rest = line.Substring(at, Math.Max(end - at, 0));
+                this.Marked = at > 0;
+                this.At = at;
+            }
+        }
+    }
+}

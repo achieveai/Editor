@@ -1,0 +1,33 @@
+<Project Sdk="Mcqdb.NScript.Sdk">
+
+  <!--
+    The editor's tests that need a browser: the laws on the compiled JavaScript, the patch law
+    on a real DOM, and input in the order Chromium sends it. `dotnet test` runs them in headless
+    Chromium through Editor.UnitTests.Runner.
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <GenerateJs>True</GenerateJs>
+    <RootNamespace>Editor.UnitTests</RootNamespace>
+    <AssemblyName>Editor.UnitTests</AssemblyName>
+    <!-- The test bundle stays in this project's own bin, out of the StaticContent tree the hosts serve. -->
+    <JsOutputPath>$(MSBuildThisFileDirectory)bin\$(Configuration)\netstandard2.1\</JsOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Mcqdb.NScript.SunlightUnit" Version="$(NScriptPackagesVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The law runs and their Rng: the same sources Editor.Core.NetTests runs on .NET. -->
+    <Compile Include="..\Shared\*.cs" LinkBase="Shared" />
+    <!-- The demo page's sources, for its smoke test (DemoTests); not its entry point, and BuildStamp is DemoBuildStamp.cs. -->
+    <Compile Include="..\..\Editor.Demo\*.cs" Exclude="..\..\Editor.Demo\Program.cs" LinkBase="Demo" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Editor.Core\Editor.Core.csproj" />
+    <ProjectReference Include="..\..\Editor.Control\Editor.Control.csproj" />
+  </ItemGroup>
+
+</Project>

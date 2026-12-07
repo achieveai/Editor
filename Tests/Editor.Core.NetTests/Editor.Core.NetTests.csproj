@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Editor.Core's own sources, compiled for .NET with the standard compiler, so Core's logic is
+    tested without a browser. LangVersion 8.0, Nullable disable and the analyzer switches are
+    inherited from src/Client/Directory.Build.props on purpose: an NScript-only API or newer C#
+    in Core breaks this build.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <RootNamespace>Editor.Core.NetTests</RootNamespace>
+    <AssemblyName>Editor.Core.NetTests</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The NScript framework packages ship their own mscorlib.dll; real .NET sources must not see it. -->
+    <PackageReference Remove="Mcqdb.NScript.MsCorlib;Mcqdb.NScript.System.Core;Mcqdb.NScript.Microsoft.CSharp;Mcqdb.NScript.Sunlight.Framework;Mcqdb.NScript.Sunlight.Framework.UI;Mcqdb.NScript.System.Web;Mcqdb.NScript.System.Web.Html" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <!-- The HTML parser of the Html tests (AngleMarkup). Tests only: Core ships no parser. -->
+    <PackageReference Include="AngleSharp" Version="1.10.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Core itself, the library the silo links (A7). -->
+    <ProjectReference Include="..\..\Editor.Core.Net\Editor.Core.Net.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\*.cs" LinkBase="Shared" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- FileLayoutTests' goldens (s7k): real Markdown files, kept byte for byte. -->
+    <None Include="Goldens\md\*.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

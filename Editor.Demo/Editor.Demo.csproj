@@ -1,0 +1,33 @@
+<Project Sdk="Mcqdb.NScript.Sdk">
+
+  <!--
+    Dev page for the editor: two seats and an authority in one page. Emits
+    js/Editor.Demo.js, loaded by StaticContent/editor-demo.html. No host builds
+    it and no publish ships it.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <GenerateJs>True</GenerateJs>
+    <RootNamespace>Editor.Demo</RootNamespace>
+    <AssemblyName>Editor.Demo</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Editor.Control\Editor.Control.csproj" />
+  </ItemGroup>
+
+  <!-- Each build stamps its UTC time into the page, so a tester can tell which build a page shows. -->
+  <Target Name="WriteBuildStamp" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <BuildStampFile>$(IntermediateOutputPath)BuildStamp.g.cs</BuildStampFile>
+      <BuildStampTime>$([System.DateTime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss'))</BuildStampTime>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(BuildStampFile)" Overwrite="true"
+                      Lines="namespace Editor.Demo { internal static class BuildStamp { public const string Id = &quot;$(BuildStampTime)Z&quot;%3B } }" />
+    <ItemGroup>
+      <Compile Include="$(BuildStampFile)" />
+      <FileWrites Include="$(BuildStampFile)" />
+    </ItemGroup>
+  </Target>
+
+</Project>

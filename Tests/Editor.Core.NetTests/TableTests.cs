@@ -1,0 +1,808 @@
+namespace Editor.Core.NetTests
+{
+    using System;
+    using System.Collections.Generic;
+    using Editor.Core.Commands;
+    using Editor.Core.Formats;
+    using Editor.Core.Model;
+    using Editor.Core.Ops;
+    using Editor.Core.Specs;
+    using Editor.Core.Surface;
+    using Editor.Core.Sync;
+    using Xunit;
+
+    // Slice 6 tables. A table is an object alone in its paragraph that owns the flow
+    // "b/t", which holds its row and column objects; a cell is a flow of its own. The meet of a
+    // delete and typing in a cell needs no Ops rule: the cell path names its row and column as
+    // segments, so the owned-flow rule covers it.
+    public class TableTests
+    {
+        private const string Table = "b/t";
+
+        private static readonly SpecTable Specs = SpecTable.Standard();
+
+        // Fact 1-F. Each part ends the same on every seat.
+        // Fails if a cell path does not name its row and column as segments (TableGrid.Cell),
+        // or if Session.Absorb sends a correction without its object list (part c2).
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void Fact_1F_a_delete_of_a_row_column_or_table_met_by_typing_in_a_cell_leaves_it_struck()
+        {
+            // a. A deletes row r1, column c1 or the table, while B, unseen, types zz in (r1, c1).
+            // In both commit orders it is struck on both seats, zz shows; Accept hides it, Keep makes it plain.
+            var cases = new[] { new[] { Table, "1", "r1" }, new[] { Table, "3", "c1" }, new[] { Doc.Body, "7", "t" } };
+            foreach (var target in cases)
+            {
+                foreach (var first in new[] { "A", "B" })
+                {
+                    foreach (var accept in new[] { true, false })
+                    {
+                        var room = WithTable();
+                        var at = int.Parse(target[1]);
+                        Crossing(room, first, s => Delete(s, target[0], at), Type(TableGrid.Cell(Table, "r1", "c1"), "zz"));
+                        Assert.Equal("struck", State(room, target[0], target[2]));
+                        Assert.Equal("zz", Text(room, TableGrid.Cell(Table, "r1", "c1")));
+                        room.AllRead("Hello¶", 3);
+
+                        Select(room.At("A"), target[0], at, at);
+                        room.At("A").Execute(accept ? (Command)Commands.Accept : Commands.Keep);
+                        Assert.Equal(accept ? "hidden" : "live", State(room, target[0], target[2]));
+                        room.AllRead("Hello¶", 4);
+                    }
+                }
+            }
+
+            // b. A undoes its own row insert while B, unseen, types in a cell of that row.
+            var undo = WithTable();
+            undo.At("A").Execute(AddRow(3));
+            var row = undo.At("A").Doc.Open(Table).Items[3].Id;
+            undo.AllRead("Hello¶", 2);
+            Crossing(undo, "A", s => s.Undo(), Type(TableGrid.Cell(Table, row, "c1"), "n"));
+            Assert.Equal("struck", State(undo, Table, row));
+            Assert.Equal("n", Text(undo, TableGrid.Cell(Table, row, "c1")));
+            undo.AllRead("Hello¶", 4);
+
+            // c. Held, three seats: L holds; A adds a column, then deletes row r1; B, unseen by A,
+            // types in (r1, c1); L undoes its own earlier edit while holding, then Reads.
+            var held = WithTable();
+            var l = held.Join("L");
+            held.Selects("L", 6, 6);
+            l.Execute(Commands.Type("!"));
+            held.AllRead("Hello!¶", 2);
+            l.Hold = true;
+            held.Stall("B");
+            held.At("A").Execute(AddColumn(5));
+            Delete(held.At("A"), Table, 1);
+            Type(TableGrid.Cell(Table, "r1", "c1"), "zz")(held.At("B"));
+            held.Unstall("B");
+            l.Undo();
+            l.Read(Markdown.Format);
+            Assert.Equal("struck", State(held, Table, "r1"));
+            Assert.Equal("zz", Text(held, TableGrid.Cell(Table, "r1", "c1")));
+            held.AllRead("Hello¶", 6);
+            Assert.Equal(DocDump.Write(held.At("A").Doc), DocDump.Write(l.Doc));
+
+            // c2. Keep against Keep on a struck row: r1 is struck; A holds; B Keeps r1, which
+            // commits first; A, not having it, Keeps r1 and undoes that (a taken step); C types in
+            // (r1, c1), unseen by A's next batch; A Reads. B's Keep meets the undo already sent, so
+            // A sends a correction (UndoChain.Take), which lists r1; B's Keep wins on every seat.
+            var keep = WithTable();
+            var c = keep.Join("C");
+            Crossing(keep, "A", s => Delete(s, Table, 1), Type(TableGrid.Cell(Table, "r1", "c1"), "zz"));
+            keep.AllRead("Hello¶", 3);
+            var a = keep.At("A");
+            a.Hold = true;
+            keep.Stall("A");
+            Select(keep.At("B"), Table, 1, 1);
+            keep.At("B").Execute(Commands.Keep);
+            Select(a, Table, 1, 1);
+            a.Execute(Commands.Keep);
+            a.Undo();
+            keep.Unstall("A");
+            keep.Stall("A");
+            Type(TableGrid.Cell(Table, "r1", "c1"), "zzc")(c);
+            a.Read(Markdown.Format);
+            var correction = Array.Find(keep.Sent("A").Ops, op => op is SetOp && ((SetOp)op).Key.StartsWith("deleted:", StringComparison.Ordinal) && ((SetOp)op).Value == null) as SetOp;
+            Assert.NotNull(correction);
+            Assert.Equal(new[] { "r1" }, correction.Objects);
+            keep.Unstall("A");
+            a.Hold = false;
+            Assert.Equal("live", State(keep, Table, "r1"));
+            Assert.Equal("zzc", Text(keep, TableGrid.Cell(Table, "r1", "c1")));
+            Assert.Equal(DocDump.Write(a.Doc), DocDump.Write(c.Doc));
+            keep.AllRead("Hello¶", 8);
+
+            // d. Negative: a delete of row A.1 does not own the cells of row A.12.
+            var near = new Room("Hello", Seed(new[] { "A.1", "A.12" }, new[] { "c1" }));
+            Crossing(near, "A", s => Delete(s, Table, 1), Type(TableGrid.Cell(Table, "A.12", "c1"), "zz"));
+            Assert.Equal("hidden", State(near, Table, "A.1"));
+            Assert.Equal("live", State(near, Table, "A.12"));
+            Assert.Equal("zz", Text(near, TableGrid.Cell(Table, "A.12", "c1")));
+            near.AllRead("Hello¶", 3);
+        }
+
+        // A table's insert: the table alone in a paragraph of its own, then its rows
+        // and columns in the flow it owns, in one edit with the caret after it; no cell is made.
+        // Markdown writes it whole as a pipe table of empty cells (step 3), HTML as a table
+        // element (PR #229), never half.
+        // Fails if Commands.Table changes that shape or opens a cell, or a format writes part of it.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_table_goes_in_alone_with_its_rows_and_columns_and_a_format_writes_all_of_it_or_a_loss_line()
+        {
+            var room = new Room("Hello");
+            var a = room.At("A");
+            a.Html = new Html(AngleMarkup.Parse, Specs);
+            room.Selects("A", 6, 6);
+            a.Execute(Commands.Table(2, 3));
+
+            room.AllRead("Hello¶", 2);
+            Assert.EndsWith("Insert b@6 \"¶{table A.1}\"; Insert b/A.1@1 \"{row A.2}{row A.3}{col A.4}{col A.5}{col A.6}\"", room.Committed[0]);
+            Assert.Equal("8..8", a.Selection.From + ".." + a.Selection.To);
+            Assert.Equal(new[] { "b", "b/A.1" }, a.Doc.Flows.ConvertAll(f => f.Path).ToArray());
+            var grid = TableGrid.Of(a.Doc, "b/A.1", Specs);
+            Assert.Equal("2x3 ''", grid.Rows.Count + "x" + grid.Cols.Count + " '" + grid.Text(1, 2) + "'");
+
+            var markdown = a.Read(Markdown.Format);
+            Assert.Equal("Hello\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |", markdown.Text);
+            Assert.Empty(markdown.Losses);
+            Assert.DoesNotContain(ParaText.Island, markdown.Text);
+            Assert.Equal("<p>Hello</p>\n<table>\n<tr><td></td><td></td><td></td></tr>\n<tr><td></td><td></td><td></td></tr>\n</table>", a.Read(Html.Format).Text);
+            Assert.Empty(a.Read(Html.Format).Losses);
+        }
+
+        // The row and column commands: each is one edit and one
+        // undo step. A row or column goes in beside its anchor; a delete hides that one object, and
+        // one already hidden changes nothing; the only row or column that shows takes the whole
+        // table, and Undo brings it back with its cell text.
+        // Fails if a command makes another op or puts the object elsewhere, or if the last delete
+        // hides the row or column rather than the table.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void Row_and_column_commands_are_one_edit_each_and_the_last_row_or_column_takes_the_table()
+        {
+            var room = WithTable();
+            var a = room.At("A");
+            room.Selects("A", 8, 8);
+            var depth = a.UndoDepth;
+            var steps = new[]
+            {
+                (Commands.AddRow(Table, "r1", true), @"Insert b/t@2 ""\{row A\.\d+\}"""),
+                (Commands.AddRow(Table, "r1", false), @"Insert b/t@1 ""\{row A\.\d+\}"""),
+                (Commands.AddColumn(Table, "c1", true), @"Insert b/t@6 ""\{col A\.\d+\}"""),
+                (Commands.AddColumn(Table, "c1", false), @"Insert b/t@5 ""\{col A\.\d+\}"""),
+                (Commands.DeleteRow(Table, "r2"), @"Set b/t 4\.\.5 deleted:A\.\d+=1"),
+                (Commands.DeleteColumn(Table, "c2"), @"Set b/t 8\.\.9 deleted:A\.\d+=1"),
+            };
+            foreach (var (command, op) in steps)
+            {
+                a.Execute(command);
+                Assert.Matches(" " + op + "$", room.Committed[room.Committed.Count - 1]);
+            }
+
+            a.Execute(Commands.DeleteRow(Table, "r2"));
+            Assert.Equal(depth + 6, a.UndoDepth);
+            Assert.Equal("8..8", a.Selection.From + ".." + a.Selection.To);
+            var grid = TableGrid.Of(a.Doc, Table, Specs);
+            Assert.Equal("3x3 r1 c1", grid.Rows.Count + "x" + grid.Cols.Count + " " + grid.Rows[1] + " " + grid.Cols[1]);
+            room.AllRead("Hello¶", 7);
+
+            foreach (var row in new[] { true, false })
+            {
+                var last = WithTable();
+                var seat = last.At("A");
+                Type(TableGrid.Cell(Table, "r2", "c2"), "zz")(seat);
+                seat.Execute(row ? Commands.DeleteRow(Table, "r1") : Commands.DeleteColumn(Table, "c1"));
+                seat.Execute(row ? Commands.DeleteRow(Table, "r2") : Commands.DeleteColumn(Table, "c2"));
+                Assert.Matches(@" Set b 7\.\.8 deleted:A\.\d+=1$", last.Committed[last.Committed.Count - 1]);
+                Assert.Equal("hidden live", State(last, Doc.Body, "t") == "hidden" ? "hidden " + State(last, Table, row ? "r2" : "c2") : "shown");
+                seat.Undo();
+                Assert.Equal("live zz", State(last, Doc.Body, "t") + " " + Text(last, TableGrid.Cell(Table, "r2", "c2")));
+                last.AllRead("Hello¶", 5);
+            }
+        }
+
+        // Lead ruling on the step-1 run: text typed right after a table or an image alone in
+        // its paragraph takes a paragraph of its own, so the island stays alone and Markdown and
+        // HTML keep reading it whole (a left-out object would make it a loss line). The break and the text are
+        // one edit, and the letters after it go on with that undo step.
+        // Fails if Type puts the text in the island's paragraph, or the break is a step of its own.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void Text_typed_right_after_a_table_or_an_image_alone_in_its_paragraph_gets_a_paragraph_of_its_own()
+        {
+            var image = new InsertOp(Doc.Body, 6, new[] { Item.OfBreak(Props.Empty), Item.OfObject("i", "image", Props.Empty.With("src", "images/a.png")) });
+            foreach (var room in new[] { WithTable(), new Room("Hello", image) })
+            {
+                var a = room.At("A");
+                room.Selects("A", 8, 8);
+                var depth = a.UndoDepth;
+                a.Execute(Commands.Type("x"), Origins.Typed);
+                a.Execute(Commands.Type("y"), Origins.Typed);
+                room.AllRead("Hello¶¶xy", 3);
+                Assert.Equal(depth + 1, a.UndoDepth);
+
+                a.Undo();
+                room.AllRead("Hello¶", 4);
+            }
+        }
+
+        // Lead ruling (step-1 re-test): text typed right before such an island, at its paragraph's
+        // start, takes a paragraph of its own above it, so the island stays alone and keeps its own
+        // break and shape. One Insert at that break; the letters after it go on with its undo step.
+        // Fails if Type puts the text in the island's paragraph, or the break is a step of its own.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void Text_typed_right_before_a_table_or_an_image_alone_in_its_paragraph_gets_a_paragraph_of_its_own()
+        {
+            var image = new InsertOp(Doc.Body, 6, new[] { Item.OfBreak(Props.Empty), Item.OfObject("i", "image", Props.Empty.With("src", "images/a.png")) });
+            foreach (var room in new[] { WithTable(), new Room("Hello", image) })
+            {
+                var a = room.At("A");
+                room.Selects("A", 7, 7);
+                var depth = a.UndoDepth;
+                a.Execute(Commands.Type("x"), Origins.Typed);
+                a.Execute(Commands.Type("y"), Origins.Typed);
+                room.AllRead("Hello¶xy¶", 3);
+                Assert.Contains("Insert b@6 \"¶x\"", room.Committed[0]);
+                Assert.Equal(depth + 1, a.UndoDepth);
+
+                a.Undo();
+                room.AllRead("Hello¶", 4);
+            }
+        }
+
+        // Text from outside goes in with each U+FFFC as U+FFFD, so Markdown
+        // reads back what it wrote and a later Edit applies: a cell or an equation source typed in
+        // its editor box (Commands.Retext), and text the browser types in the body (Commands.Type).
+        // Fails if Retext or Type stores a literal U+FFFC: every later Markdown Edit then throws.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void D6_3_text_typed_with_an_object_replacement_character_keeps_every_later_Edit_working()
+        {
+            var math = new InsertOp(Doc.Body, 6, new[] { Item.OfObject("m", "math", Props.Empty) });
+            var rooms = new[] { WithTable(), new Room("Hello", math), new Room("Hello") };
+            var paths = new[] { TableGrid.Cell(Table, "r1", "c1"), "b/m", null };
+            for (var k = 0; k < rooms.Length; k++)
+            {
+                var a = rooms[k].At("A");
+                if (paths[k] == null) rooms[k].Selects("A", 6, 6);
+                a.Execute(paths[k] == null ? Commands.Type("x\uFFFCy") : Commands.Retext(paths[k], "x\uFFFCy"), Origins.Typed);
+                Assert.Contains("x\uFFFDy", a.Read(Markdown.Format).Text);
+                Assert.Null(a.Edit(Markdown.Format, new List<FindReplace> { new FindReplace("Hello", "Hello!") }).Error);
+            }
+        }
+
+        // The image alt: an alt typed in the prop box or pasted with a web image
+        // goes in cleaned, its no-break space and tab as spaces and its U+FFFC as U+FFFD,
+        // as Markdown reads it back, so a later Edit applies.
+        // Fails if Commands.Prop or Html.Read stores the alt as given: every later Markdown Edit throws.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void D6_3_an_image_alt_from_the_prop_box_or_a_paste_goes_in_cleaned_and_keeps_every_later_Edit_working()
+        {
+            var boxed = new Room("Hello", new InsertOp(Doc.Body, 6, new[] { Item.OfObject("i", "image", Props.Empty.With("src", "images/a.png")) }));
+            boxed.At("A").Execute(Commands.Prop(Doc.Body, "i", "alt", "a\u00A0b\tc\uFFFCd"));
+            var pasted = new Room("Hello");
+            pasted.At("A").Html = new Html(AngleMarkup.Parse, Specs);
+            pasted.Selects("A", 6, 6);
+            pasted.At("A").Paste("<img src=\"images/a.png\" alt=\"a&nbsp;b&#9;c&#xFFFC;d\">", "");
+            foreach (var room in new[] { boxed, pasted })
+            {
+                var a = room.At("A");
+                Assert.Contains("![a b c\uFFFDd](images/a.png)", a.Read(Markdown.Format).Text);
+                Assert.Null(a.Edit(Markdown.Format, new List<FindReplace> { new FindReplace("Hello", "Hello!") }).Error);
+            }
+        }
+
+        // Step 3 (rows 3-1 to 3-4): Markdown writes the table as a pipe table, and an Edit of it
+        // retypes only the cells it changed, one op each, in the cell's own flow; a cell nobody
+        // typed in gets one Insert that makes it. The table's block is the one that changed.
+        // A new row, a new column or a new table is refused table_shape before any op; one more
+        // cell on one row is a loss, refused not_kept. UndoEdit takes the last cell back.
+        // Fails if Replay retypes the table's own flow or the paragraph, if KeepsTables lets a new
+        // shape through, or if BlocksUnder misses a change inside a cell (Touched.Within).
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void An_Edit_of_a_pipe_table_retypes_only_the_cells_it_changed_and_refuses_a_new_shape()
+        {
+            var room = WithTable();
+            var a = room.At("A");
+            Type(TableGrid.Cell(Table, "r1", "c1"), "a")(a);
+            Type(TableGrid.Cell(Table, "r2", "c1"), "c")(a);
+            Assert.Equal("Hello\n\n| a |  |\n| --- | --- |\n| c |  |", a.Read(Markdown.Format).Text);
+
+            var n = room.Committed.Count;
+            var edit = a.Edit(Markdown.Format, Pair("| c |", "| cc |"));
+            Assert.Null(edit.Error);
+            Assert.Equal(new List<int> { 2 }, edit.Changed);
+            Assert.Equal(n + 1, room.Committed.Count);
+            Assert.EndsWith(" Insert b/t/r2/c1@2 \"c\"", room.Committed[n]);
+
+            Assert.Equal("-", Text(room, TableGrid.Cell(Table, "r1", "c2")));
+            a.Edit(Markdown.Format, Pair("| a |  |", "| a | z |"));
+            Assert.EndsWith(" Insert b/t/r1/c2@1 \"z\"", room.Committed[n + 1]);
+            room.AllRead("Hello¶", 5);
+            Assert.Equal("z", Text(room, TableGrid.Cell(Table, "r1", "c2")));
+
+            var dump = DocDump.Write(a.Doc);
+            var shapes = new[] { Pair("| cc |  |", "| cc |  |\n| e | f |"), Pair("| a | z |\n| --- | --- |\n| cc |  |", "| a | z | x |\n| --- | --- | --- |\n| cc |  | y |"), Pair("Hello", "Hello\n\n| x |\n| --- |") };
+            foreach (var pairs in shapes)
+            {
+                var refused = a.Edit(Markdown.Format, pairs);
+                Assert.Equal(EditResult.TableShape, refused.Error);
+                Assert.Equal("add or delete rows and columns on screen", refused.Reason);
+            }
+
+            var cells = a.Edit(Markdown.Format, Pair("| cc |  |", "| cc |  | e |"));
+            Assert.Equal(EditResult.NotKept, cells.Error);
+            Assert.Equal(new List<string> { Markdown.TableCells }, cells.Lost);
+            Assert.Equal(dump, DocDump.Write(a.Doc));
+            Assert.Equal(n + 2, room.Committed.Count);
+
+            a.UndoEdit();
+            room.AllRead("Hello¶", 6);
+            Assert.Equal("", Text(room, TableGrid.Cell(Table, "r1", "c2")));
+            Assert.Equal("cc", Text(room, TableGrid.Cell(Table, "r2", "c1")));
+        }
+
+        // Step 3: a struck row is written as a normal row; a table
+        // with text beside it in its paragraph, or with no row that shows, is left out whole
+        // with the loss line "table: block N", never written in part.
+        // Fails if TableGrid.Source drops a struck row or writes a grid with no row, or if Form
+        // writes a table that is not alone in its paragraph.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_table_is_a_pipe_table_only_when_it_is_whole_and_alone_and_a_struck_row_writes_plainly()
+        {
+            var struck = WithTable();
+            Crossing(struck, "A", s => Delete(s, Table, 1), Type(TableGrid.Cell(Table, "r1", "c1"), "zz"));
+            Assert.Equal("struck", State(struck, Table, "r1"));
+            var read = struck.At("A").Read(Markdown.Format);
+            Assert.Equal("Hello\n\n| zz |  |\n| --- | --- |\n|  |  |", read.Text);
+            Assert.Empty(read.Losses);
+
+            var beside = WithTable();
+            beside.At("A").ReadBack(Doc.Body, 6, ParaText.Island + "x", 2);
+            read = beside.At("A").Read(Markdown.Format);
+            Assert.Equal("Hello\n\nx", read.Text);
+            Assert.Equal(new List<string> { "table: block 2" }, read.Losses);
+
+            read = new Room("Hello", Seed(new string[0], new[] { "c1" })).At("A").Read(Markdown.Format);
+            Assert.Equal("Hello\n\n" + Markdown.EmptyBlock, read.Text);
+            Assert.Equal(new List<string> { "table: block 2" }, read.Losses);
+        }
+
+        // Column and row sizes: a size is a prop of its column or row object, and
+        // Markdown keeps a table's sizes in a comment line right above it, which a viewer hides.
+        // Fails if the writer leaves the comment out or puts it elsewhere, if an Edit of the comment
+        // does not reach the column objects, or if a file's comment does not size a new table.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void Sizes_ride_in_a_comment_above_the_table_and_an_edit_of_it_resizes_the_columns()
+        {
+            var room = WithTable();
+            var a = room.At("A");
+            a.Execute(Commands.Prop(Table, "c1", TableGrid.SizeKey, "2*"));
+            a.Execute(Commands.Prop(Table, "r2", TableGrid.SizeKey, "40px"));
+            Assert.Equal("Hello\n\n<!-- table cols: 2* auto; rows: auto 40px -->\n|  |  |\n| --- | --- |\n|  |  |", a.Read(Markdown.Format).Text);
+
+            Assert.Null(a.Edit(Markdown.Format, Pair("cols: 2* auto", "cols: 120px *")).Error);
+            room.AllRead("Hello¶", 4);
+            var grid = TableGrid.Of(room.At("B").Doc, Table, Specs);
+            Assert.Equal("120px 1* | null 40px", string.Join(" ", grid.ColSizes) + " | " + string.Join(" ", grid.RowSizes.ConvertAll(s => s ?? "null")));
+
+            var file = new Session("F", "file", new Doc(), 0, Specs);
+            var text = "<!-- table cols: auto 3*; height: 300px -->\n| a | b |\n| --- | --- |\n| c | d |";
+            Assert.Null(file.Edit(Markdown.File, Pair("", text)).Error);
+            Assert.Equal(text, file.Read(Markdown.Format).Text);
+            var body = file.Doc.Open(Doc.Body).Items;
+            var table = body.Find(item => item.Type == TableGrid.Type);
+            Assert.Equal("300px", table.Props.Get(TableGrid.HeightKey));
+            Assert.Null(table.Props.Get("cols"));
+            Assert.Equal(new List<string> { null, "3*" }, TableGrid.Of(file.Doc, Doc.Body + "/" + table.Id, Specs).ColSizes);
+        }
+
+        // Shift+Enter's line break (U+2028) in a cell: Markdown writes it as <br> and reads it back.
+        // Fails if Pipe or Cells drops it.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_line_break_in_a_cell_is_a_br_in_Markdown()
+        {
+            var room = WithTable();
+            var a = room.At("A");
+            Type(TableGrid.Cell(Table, "r1", "c1"), "a" + ParaText.Line + "b")(a);
+            Assert.Equal("Hello\n\n| a<br>b |  |\n| --- | --- |\n|  |  |", a.Read(Markdown.Format).Text);
+            Assert.Null(a.Edit(Markdown.Format, Pair("| a<br>b |", "| a<br>c |")).Error);
+            Assert.Equal("a" + ParaText.Line + "c", Text(room, TableGrid.Cell(Table, "r1", "c1")));
+        }
+
+        // Word-style cells (PR #229): a cell's looks reach Markdown and come back from it. Bold
+        // typed in a cell is inline Markdown in its pipe cell; an Edit there bolds the rest; a cell
+        // of two paragraphs turns the table into an HTML table whose cells hold Markdown blocks, and
+        // an Edit inside it retypes only that cell. Both seats end with the same document.
+        // Fails if a pipe cell drops its marks, an Edit of a cell retypes its text instead of
+        // setting the look, or a cell of several paragraphs is flattened into one.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_cell_s_bold_and_paragraphs_reach_Markdown_and_an_Edit_of_a_cell_changes_its_looks()
+        {
+            var room = WithTable();
+            var a = room.At("A");
+            var cell = TableGrid.Cell(Table, "r1", "c1");
+            Type(cell, "ab")(a);
+            Select(a, cell, 1, 2);
+            a.Execute(Commands.Toggle(SpecTable.Bold));
+            Assert.Equal("Hello\n\n| **a**b |  |\n| --- | --- |\n|  |  |", a.Read(Markdown.Format).Text);
+
+            Assert.Null(a.Edit(Markdown.Format, Pair("| **a**b |", "| **ab** |")).Error);
+            Assert.Equal("ab", Text(room, cell));
+            Assert.All(a.Doc.Open(cell).Items.FindAll(i => i.Kind == ItemKind.Char && !Specs.IsHidden(i.Props)), i => Assert.Equal(SpecTable.On, i.Props.Get(SpecTable.Bold)));
+
+            var other = TableGrid.Cell(Table, "r2", "c2");
+            Type(other, "one")(a);
+            Select(a, other, 4, 4);
+            a.Execute(Commands.Enter);
+            a.Execute(Commands.Type("two"));
+            var html = "Hello\n\n<table>\n<tr>\n<td>\n\n**ab**\n\n</td>\n<td></td>\n</tr>\n<tr>\n<td></td>\n<td>\n\none\n\ntwo\n\n</td>\n</tr>\n</table>";
+            Assert.Equal(html, a.Read(Markdown.Format).Text);
+
+            Assert.Null(a.Edit(Markdown.Format, Pair("\n\ntwo\n\n", "\n\n## two\n\n")).Error);
+            var flow = a.Doc.Open(other);
+            var starts = ParaText.Starts(flow, Specs);
+            Assert.Equal("2", flow.Items[starts[1]].Props.Get(SpecTable.Heading));
+            Assert.Equal("one" + ParaText.Line + "two", TableGrid.Content(a.Doc, other, Specs));
+            Assert.Equal(html.Replace("\n\ntwo\n\n", "\n\n## two\n\n"), a.Read(Markdown.Format).Text);
+            room.AllRead("Hello¶", 8);
+        }
+
+        // Word-style cells (PR #229): a copy of a table carries its cells' looks and paragraphs as a
+        // table element (for Word), and a paste of it beside text makes the same table in a
+        // paragraph of its own, on every seat.
+        // Fails if the copy flattens a cell or drops its bold, or the paste loses either, or puts
+        // the table in the caret's paragraph.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_copied_table_keeps_its_cells_looks_and_paragraphs_through_a_paste()
+        {
+            var room = WithTable();
+            var a = room.At("A");
+            a.Html = new Html(AngleMarkup.Parse, Specs);
+            var cell = TableGrid.Cell(Table, "r1", "c1");
+            Type(cell, "ab")(a);
+            Select(a, cell, 1, 2);
+            a.Execute(Commands.Toggle(SpecTable.Bold));
+            var other = TableGrid.Cell(Table, "r2", "c2");
+            Type(other, "one")(a);
+            Select(a, other, 4, 4);
+            a.Execute(Commands.Enter);
+            a.Execute(Commands.Type("two"));
+
+            room.Selects("A", 7, 8);
+            var copied = a.Copy();
+            Assert.Equal("<table>\n<tr><td><p><b>a</b>b</p></td><td></td></tr>\n<tr><td></td><td><p>one</p><p>two</p></td></tr>\n</table>", copied.Text);
+
+            var pasted = new Room("xy");
+            var b = pasted.At("A");
+            b.Html = new Html(AngleMarkup.Parse, Specs);
+            pasted.Selects("A", 3, 3);
+            b.Paste(copied.Text, copied.Content.Substring(1));
+            Assert.Equal("", b.Status);
+            var table = "<table>\n<tr>\n<td>\n\n**a**b\n\n</td>\n<td></td>\n</tr>\n<tr>\n<td></td>\n<td>\n\none\n\ntwo\n\n</td>\n</tr>\n</table>";
+            Assert.Equal("xy\n\n" + table, b.Read(Markdown.Format).Text);
+            Assert.Equal("xy\n\n" + table, pasted.At("B").Read(Markdown.Format).Text);
+        }
+
+        // A cell holds text only: a table, an equation or another object asked for in one is
+        // refused with the note, and nothing changes. Found by hand: Table read the first op of
+        // the refused edit and threw.
+        // Fails if Commands.Table or Commands.Object adds anything in a cell, or throws there.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_table_or_an_object_asked_for_in_a_cell_is_refused_with_the_body_only_note()
+        {
+            var room = WithTable();
+            var a = room.At("A");
+            var cell = TableGrid.Cell(Table, "r1", "c1");
+            Type(cell, "ab")(a);
+            foreach (var command in new[] { Commands.Table(2, 2), Commands.Object(Markdown.Equation, "x^2") })
+            {
+                Select(a, cell, 1, 1);
+                a.Execute(command);
+                Assert.Equal(Commands.BodyOnly, a.Status);
+                Assert.Equal("ab", Text(room, cell));
+                Assert.Equal(new[] { "b", Table, cell }, a.Doc.Flows.ConvertAll(f => f.Path).ToArray());
+            }
+        }
+
+        private static List<FindReplace> Pair(string find, string replace)
+        {
+            return new List<FindReplace> { new FindReplace(find, replace) };
+        }
+
+        // An equation, a note or a SMILES source that comes in by a paste
+        // (Reconcile.Adopt) or by an Html Edit of a kept object (Reconcile.Replay) goes in as typed
+        // text does, its line feed as a space and its U+FFFC as U+FFFD. Markdown then reads
+        // back what it wrote, and a later Edit applies.
+        // Fails if Adopt or Replay stores a source with a literal U+FFFC: every later Markdown Edit throws.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void F_001_an_object_source_pasted_or_edited_in_HTML_goes_in_cleaned_and_keeps_every_later_Edit_working()
+        {
+            var raw = "a&#xFFFC;&#10;b";
+            var markup = new[] { "<math><annotation encoding=\"application/x-tex\">" + raw + "</annotation></math>", "<span data-note=\"" + raw + "\"></span>", "<figure data-smiles=\"" + raw + "\"></figure>" };
+            var written = new[] { ">x</annotation>", "data-note=\"x\"", "data-smiles=\"x\"" };
+            var types = new[] { Markdown.Equation, Markdown.Note, Markdown.Smiles };
+            for (var k = 0; k < types.Length; k++)
+            {
+                var pasted = new Room("Hello");
+                pasted.At("A").Html = new Html(AngleMarkup.Parse, Specs);
+                pasted.Selects("A", 6, 6);
+                pasted.At("A").Paste(markup[k], "");
+                var edited = new Room("Hello", new InsertOp(Doc.Body, 6, new[] { Item.OfBreak(Props.Empty), Item.OfObject("m", types[k], Props.Empty) }), new InsertOp("b/m", 1, Item.Chars("x", Props.Empty)));
+                edited.At("A").Html = new Html(AngleMarkup.Parse, Specs);
+                Assert.Null(edited.At("A").Edit(Html.Format, Pair(written[k], written[k].Replace("x", raw))).Error);
+                foreach (var room in new[] { pasted, edited })
+                {
+                    var a = room.At("A");
+                    var item = a.Doc.Open(Doc.Body).Items.Find(i => i.Type == types[k]);
+                    Assert.Equal(types[k] + ":a\uFFFD b", types[k] + ":" + ParaText.Read(a.Doc, Doc.Body + "/" + item.Id, Specs));
+                    Assert.Null(a.Edit(Markdown.Format, Pair("Hello", "Hello!")).Error);
+                }
+            }
+        }
+
+        // In a multi-pair Html Edit, each pair compares a kept object's
+        // source with the one the pair before it left, both cleaned as they are stored. A carriage
+        // return and a U+FFFC written into an equation by pair 1, then an edit elsewhere in pair 2,
+        // leave the stored source as pair 1 made it, and the equation's flow gets pair 1's two ops
+        // only: no hide, no insert from pair 2.
+        // Fails if Replay diffs the cleaned source against the earlier pair's raw one.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void N1_a_later_pair_of_an_HTML_Edit_leaves_an_object_source_an_earlier_pair_wrote_intact()
+        {
+            var room = new Room("Hello", new InsertOp(Doc.Body, 6, new[] { Item.OfBreak(Props.Empty), Item.OfObject("m", Markdown.Equation, Props.Empty) }), new InsertOp("b/m", 1, Item.Chars("x", Props.Empty)));
+            var a = room.At("A");
+            a.Html = new Html(AngleMarkup.Parse, Specs);
+            var pairs = new List<FindReplace> { new FindReplace(">x</annotation>", ">a&#13;b&#xFFFC;c</annotation>"), new FindReplace("Hello", "Hello!") };
+            Assert.Null(a.Edit(Html.Format, pairs).Error);
+
+            Assert.Equal("ab\uFFFDc", ParaText.Read(a.Doc, "b/m", Specs));
+            var inserts = 0;
+            var sets = 0;
+            foreach (var op in room.Committed[0].Split(new[] { "; " }, StringSplitOptions.None))
+            {
+                if (op.Contains("Insert b/m")) inserts++;
+                if (op.Contains("Set b/m")) sets++;
+            }
+
+            Assert.Equal("1 insert, 1 set", inserts + " insert, " + sets + " set");
+            room.AllRead("Hello!¶", 2);
+            Assert.Null(a.Edit(Markdown.Format, Pair("Hello!", "Hello")).Error);
+        }
+
+        // As HTML writes a table element (PR #229): an Edit keeps a table alone
+        // in its paragraph (s6 step 1 ruling). Text written against the table element reads as a
+        // paragraph of its own, so the table never sits beside other content; a cell's text and looks
+        // change in place; a pair that splits a row's cells is refused table_shape before any op; and
+        // a pair that replaces the table element deletes the table, as in Markdown.
+        // Fails if the HTML reader puts text in the table's paragraph, an HTML Edit of a cell does
+        // not reach the cell, or a refused pair changes the document.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void F_002_an_HTML_Edit_beside_inside_or_over_a_table_keeps_it_alone_in_its_paragraph()
+        {
+            const string table = "<table>\n<tr><td></td></tr>\n</table>";
+            Session Seat()
+            {
+                var room = new Room("Hello\nOutro", Seed(new[] { "r1" }, new[] { "c1" }));
+                var seat = room.At("A");
+                seat.Html = new Html(AngleMarkup.Parse, Specs);
+                return seat;
+            }
+
+            var a = Seat();
+            Assert.Equal("<p>Hello</p>\n" + table + "\n<p>Outro</p>", a.Read(Html.Format).Text);
+            Assert.Null(a.Edit(Html.Format, Pair("Hello</p>\n<table>", "Hello<table>")).Error);
+            Assert.Null(a.Edit(Html.Format, Pair("<p>Hello</p>\n", "<p>Hello</p>\n<p>Mid</p>\n")).Error);
+            Assert.Null(a.Edit(Html.Format, Pair("<td></td>", "<td><b>x</b></td>")).Error);
+            Assert.Equal("<p>Hello</p>\n<p>Mid</p>\n<table>\n<tr><td><p><b>x</b></p></td></tr>\n</table>\n<p>Outro</p>", a.Read(Html.Format).Text);
+            Assert.Equal("Hello\n\nMid\n\n| **x** |\n| --- |\n\nOutro", a.Read(Markdown.Format).Text);
+
+            var dump = DocDump.Write(a.Doc);
+            var split = a.Edit(Html.Format, Pair("<td><p><b>x</b></p></td>", "<td>x</td><td>y</td>"));
+            Assert.Equal(EditResult.TableShape, split.Error);
+            Assert.Equal(dump, DocDump.Write(a.Doc));
+
+            var b = Seat();
+            Assert.Null(b.Edit(Html.Format, Pair(table, "<p>Results:</p>")).Error);
+            Assert.Equal("<p>Hello</p>\n<p>Results:</p>\n<p>Outro</p>", b.Read(Html.Format).Text);
+        }
+
+        // PR #229 review: the Edit's table check counted crowded paragraphs, so a pair that put a
+        // table that was alone beside text passed when an earlier pair had uncrowded another table.
+        // A format that writes the flow's items as JSON runs (so a pair can move any break) shows
+        // it: table t sits beside "x", table u alone; pair 1 takes "x" away, pair 2 the break
+        // between u and "Bye". Fails if pair 2 is not refused table_shape before any op, or if
+        // uncrowding t alone is refused.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void An_Edit_never_crowds_a_table_that_was_alone_even_after_a_pair_uncrowded_another()
+        {
+            var doc = new Doc();
+            new InsertOp(Doc.Body, 1, Item.Chars("Hi", Props.Empty)).Apply(doc, Specs, null);
+            new InsertOp(Doc.Body, 3, new[] { Item.OfBreak(Props.Empty), Item.OfObject("t", "table", Props.Empty), Item.OfChar("x", Props.Empty), Item.OfBreak(Props.Empty), Item.OfObject("u", "table", Props.Empty), Item.OfBreak(Props.Empty) }).Apply(doc, Specs, null);
+            new InsertOp(Doc.Body, 9, Item.Chars("Bye", Props.Empty)).Apply(doc, Specs, null);
+            new InsertOp("b/t", 1, new[] { Item.OfObject("r1", "row", Props.Empty), Item.OfObject("c1", "col", Props.Empty) }).Apply(doc, Specs, null);
+            new InsertOp("b/u", 1, new[] { Item.OfObject("r2", "row", Props.Empty), Item.OfObject("c2", "col", Props.Empty) }).Apply(doc, Specs, null);
+            var format = new ItemsFormat();
+            var x = new FindReplace(",{\"text\":\"x\"}", "");
+
+            Assert.Null(TextEdit.Plan(doc.Open(Doc.Body), Specs, new Ids("L"), new List<FindReplace> { x }, format, doc).Error);
+            var join = new FindReplace("},{\"break\":1},{\"text\":\"Bye\"}", "},{\"text\":\"Bye\"}");
+            Assert.Equal(EditResult.TableShape, TextEdit.Plan(doc.Open(Doc.Body), Specs, new Ids("L"), new List<FindReplace> { join }, format, doc).Error);
+            // PR #229 review (TableTests): pair 1 is valid and makes a delete key; pair 2's refusal
+            // spends none of the seat's ids (the first run uses ids of no seat), and the document is
+            // unchanged. The next valid edit, pair 1 alone, then deletes under the seat's first id,
+            // L.1, not the trial run's id nor one past an id the refused plan spent. Fails if the
+            // refused plan used the seat's ids, or the next plan's delete reuses the trial run's id.
+            var ids = new Ids("L");
+            var before = DocDump.Write(doc);
+            var crowded = TextEdit.Plan(doc.Open(Doc.Body), Specs, ids, new List<FindReplace> { x, join }, format, doc);
+            Assert.Equal(EditResult.TableShape, crowded.Error);
+            Assert.Equal(2, crowded.Pair);
+            Assert.Empty(crowded.Ops);
+            Assert.Equal(before, DocDump.Write(doc));
+
+            var next = TextEdit.Plan(doc.Open(Doc.Body), Specs, ids, new List<FindReplace> { x }, format, doc);
+            Assert.Null(next.Error);
+            var delete = (SetOp)next.Ops.Find(op => op is SetOp set && Specs.IsHidden(Props.Empty.With(set.Key, SpecTable.On)));
+            Assert.Equal(Specs.HideKey("L.1"), delete.Key);
+            Assert.NotEqual(Specs.HideKey(".1"), delete.Key);
+            Assert.Equal("L.2", ids.Next());
+        }
+
+        // Writes the shown items of a flow as JSON runs, a table with its source, and reads them back.
+        private sealed class ItemsFormat : ITextFormat
+        {
+            public string Name { get { return "items"; } }
+
+            public Written Write(Flow flow, SpecTable specs, Doc doc)
+            {
+                var items = new List<Item>();
+                var map = new List<int>();
+                for (var i = 0; i < flow.Items.Count; i++)
+                {
+                    var item = flow.Items[i];
+                    if (specs.IsHidden(item.Props)) continue;
+                    items.Add(item.Type == TableGrid.Type ? Item.OfObject(item.Id, item.Type, item.Props, TableGrid.Source(doc, flow.Path + "/" + item.Id, specs, Markdown.Shows)) : item);
+                    map.Add(i);
+                }
+
+                var objects = items.FindAll(item => item.Kind == ItemKind.Object);
+                return new Written(DocDump.WriteItems(items), Reconcile.Content(items), map, new List<int> { 0 }, new List<string>(), objects);
+            }
+
+            public Parsed Read(string text)
+            {
+                return new Parsed(DocJson.ReadItems(text), new List<int> { 0 });
+            }
+
+            public bool Shows(string key)
+            {
+                return Markdown.Shows(key);
+            }
+        }
+
+        // The plan's three table rows, in either commit order: a
+        // row inserted while another seat deletes a column shows without that column; a row
+        // inserted and typed in while another seat deletes that cell's column keeps the column,
+        // struck, with the text; a row inserted while another seat inserts a column gives a 3 by 3
+        // grid whose crossing cell is simply there, empty and never opened.
+        // Fails if a column delete does not own a new row's cell (SetOp.Owns), if the grid shows a
+        // hidden column, or if one insert does not shift past the other.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void F_007_a_row_insert_meets_a_column_delete_or_a_column_insert_as_section_10_says()
+        {
+            foreach (var first in new[] { "A", "B" })
+            {
+                var deleted = WithTable();
+                Crossing(deleted, first, s => s.Execute(AddRow(3)), s => Delete(s, Table, 3));
+                Assert.Equal("rows r1,r2,A.1 | cols c2 | struck ", Grid(deleted));
+                deleted.AllRead("Hello¶", 3);
+
+                var typed = WithTable();
+                Crossing(typed, first, s => { s.Execute(AddRow(3)); Type(TableGrid.Cell(Table, "A.1", "c1"), "n")(s); }, s => Delete(s, Table, 3));
+                Assert.Equal("rows r1,r2,A.1 | cols c1,c2 | struck c1", Grid(typed));
+                Assert.Equal("n", Text(typed, TableGrid.Cell(Table, "A.1", "c1")));
+                typed.AllRead("Hello¶", 4);
+
+                var crossed = WithTable();
+                Crossing(crossed, first, s => s.Execute(AddRow(3)), s => s.Execute(AddColumn(5)));
+                Assert.Equal("rows r1,r2,A.1 | cols c1,c2,B.1 | struck ", Grid(crossed));
+                Assert.Equal("3x3", TableGrid.Shape(TableGrid.Source(crossed.At("A").Doc, Table, Specs, Markdown.Shows)));
+                Assert.Equal("-", Text(crossed, TableGrid.Cell(Table, "A.1", "B.1")));
+                crossed.AllRead("Hello¶", 3);
+            }
+        }
+
+        // "Hello", then the table t in a paragraph of its own: rows r1, r2 and columns c1, c2. The
+        // body is break 0, "Hello" 1-5, a break 6 and the table 7; b/t is a break 0, r1 1, r2 2, c1 3, c2 4.
+        private static Room WithTable()
+        {
+            return new Room("Hello", Seed(new[] { "r1", "r2" }, new[] { "c1", "c2" }));
+        }
+
+        private static Op[] Seed(string[] rows, string[] cols)
+        {
+            var parts = new List<Item>();
+            foreach (var row in rows) parts.Add(Item.OfObject(row, "row", Props.Empty));
+            foreach (var col in cols) parts.Add(Item.OfObject(col, "col", Props.Empty));
+            return new Op[]
+            {
+                new InsertOp(Doc.Body, 6, new[] { Item.OfBreak(Props.Empty), Item.OfObject("t", "table", Props.Empty) }),
+                new InsertOp(Table, 1, parts.ToArray()),
+            };
+        }
+
+        // One new row or column object at this place of b/t, made by the seat (the step-2 commands).
+        private static Command AddRow(int at)
+        {
+            return (doc, sel, marks, specs, ids) => new Edit(new List<Op> { new InsertOp(Table, at, new[] { Item.OfObject(ids.Next(), "row", Props.Empty) }) }, sel, marks);
+        }
+
+        private static Command AddColumn(int at)
+        {
+            return (doc, sel, marks, specs, ids) => new Edit(new List<Op> { new InsertOp(Table, at, new[] { Item.OfObject(ids.Next(), "col", Props.Empty) }) }, sel, marks);
+        }
+
+        private static void Select(Session seat, string path, int from, int to)
+        {
+            seat.Select(new Sel(new Pos(path, from, Bias.Before), new Pos(path, to, Bias.Before)));
+        }
+
+        private static void Delete(Session seat, string path, int at)
+        {
+            Select(seat, path, at, at + 1);
+            seat.Execute(Commands.Delete);
+        }
+
+        private static Action<Session> Type(string cell, string text)
+        {
+            return s => s.Execute(Commands.Retext(cell, text));
+        }
+
+        // The object id in the flow at path, as A sees it: live, struck or hidden.
+        private static string State(Room room, string path, string id)
+        {
+            var item = room.At("A").Doc.Open(path).Items.Find(i => i.Kind == ItemKind.Object && i.Id == id);
+            return Specs.IsStruck(item.Props) ? "struck" : Specs.IsHidden(item.Props) ? "hidden" : "live";
+        }
+
+        // The first paragraph of a cell as A sees it, "-" for a flow nobody made. Opens no flow.
+        private static string Text(Room room, string path)
+        {
+            var flow = room.At("A").Doc.Flows.Find(f => f.Path == path);
+            return flow == null ? "-" : ParaText.Text(flow, 0, Specs);
+        }
+
+        // A's grid of b/t: the rows and the columns that show, and those of them struck.
+        private static string Grid(Room room)
+        {
+            var grid = TableGrid.Of(room.At("A").Doc, Table, Specs);
+            return "rows " + string.Join(",", grid.Rows) + " | cols " + string.Join(",", grid.Cols) + " | struck " + string.Join(",", grid.Struck);
+        }
+
+        // first runs its part and commits; the other seat runs its own before that reaches it.
+        private static void Crossing(Room room, string first, Action<Session> a, Action<Session> b)
+        {
+            var second = first == "A" ? "B" : "A";
+            room.Stall(second);
+            (first == "A" ? a : b)(room.At(first));
+            (first == "A" ? b : a)(room.At(second));
+            room.Unstall(second);
+        }
+    }
+}

@@ -1,0 +1,986 @@
+namespace Editor.Core.NetTests
+{
+    using System.Collections.Generic;
+    using System.IO;
+    using Editor.Core.Formats;
+    using Editor.Core.Model;
+    using Editor.Core.Specs;
+    using Editor.Core.Surface;
+    using Editor.Core.Sync;
+    using Xunit;
+
+    // Contract "a save keeps the file's layout": a file read into
+    // the editor and saved with no edit comes back byte for byte; an edit changes only the lines of
+    // the block it edited. The goldens are real Markdown files of this repo and sandbox-plugins.
+    public class FileLayoutTests
+    {
+        private static readonly SpecTable Specs = SpecTable.Standard();
+
+        public static IEnumerable<object[]> Goldens()
+        {
+            foreach (var path in Directory.GetFiles(Path.Combine(System.AppContext.BaseDirectory, "Goldens", "md"), "*.md"))
+            {
+                yield return new object[] { Path.GetFileName(path) };
+            }
+        }
+
+        // One load per golden (a load of the largest takes seconds on .NET).
+        // Fails if a block nobody edited is written in the editor's own Markdown instead of the
+        // file's bytes, if the reader turns a block the writer would mangle into items
+        // instead of a raw block, if an edit of one paragraph moves a byte of any other
+        // block, or if it leaves the edited paragraph wrapped over several lines (one edited
+        // paragraph is one line).
+        [Theory]
+        [MemberData(nameof(Goldens))]
+        [Trait("Priority", "P0")]
+        public void A_golden_saves_byte_identical_and_one_edit_changes_only_its_block_s_lines(string name)
+        {
+            var text = Golden(name);
+            var seat = Loaded(text);
+            Assert.Equal(text, Layout.Save(text, seat.Doc, Specs));
+
+            var read = Markdown.ReadFile(text);
+            var word = "";
+            var block = -1;
+            var written = Markdown.Write(seat.Doc.Open(Doc.Body), Specs, seat.Doc).Text;
+            var b = 0;
+            for (var i = 0; i + 1 < read.Items.Count && block < 0; i++)
+            {
+                if (read.Items[i].Kind != ItemKind.Break) continue;
+                b++;
+                if (read.Items[i + 1].Kind != ItemKind.Char) continue;
+                var end = b < read.BlockAt.Count ? read.BlockAt[b] : text.Length;
+                foreach (var token in text.Substring(read.BlockAt[b - 1], end - read.BlockAt[b - 1]).Split(' ', '\n'))
+                {
+                    if (block < 0 && token.Length >= 6 && IsWord(token) && Count(text, token) == 1 && Count(written, token) == 1)
+                    {
+                        word = token;
+                        block = b;
+                    }
+                }
+            }
+            Assert.True(block > 0, name + ": no word to edit");
+            var edit = seat.Edit(Markdown.File, new List<FindReplace> { new FindReplace(word, word + "Q") });
+            Assert.Null(edit.Error);
+            var saved = Layout.Save(text, seat.Doc, Specs);
+
+            var from = read.BlockAt[block - 1];
+            var to = block < read.BlockAt.Count ? read.BlockAt[block] : text.Length;
+            var head = text.Substring(0, from);
+            var tail = text.Substring(to);
+            Assert.StartsWith(head, saved);
+            Assert.EndsWith(tail, saved);
+            var middle = saved.Substring(head.Length, saved.Length - head.Length - tail.Length).TrimEnd('\n');
+            Assert.Contains(word + "Q", middle);
+            Assert.DoesNotContain("\n", middle);
+        }
+
+        // Line breaks in a file (PR #229): two spaces that end a line, a \ and an inline <br> (or
+        // <br/>) read as Shift+Enter's break and keep the block editable, code spans too. An edited
+        // block writes a break as a \ that ends the line; in a heading, and at a block's end, as
+        // <br>. Fails if any of them locks its block, reads as a space or as the text <br>, or a
+        // heading's break does not survive a save.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void Line_breaks_in_a_file_read_as_breaks_and_stay_editable()
+        {
+            Assert.Equal("text", Shown("one  \ntwo\n", 1));
+            Assert.Equal("text", Shown("one<br>two<br/>three<br>\n", 1));
+            Assert.Equal("text", Shown("# Title<br>sub\n", 1));
+            Assert.Equal("text", Shown("Use `x<br>y` and <br>\n", 1));
+            Assert.Equal("one\\\ntwo ZZ\n", Saved("one  \ntwo\n", "two", "two ZZ"));
+            Assert.Equal("# Title<br>sub ZZ\n", Saved("# Title<br>sub\n", "sub", "sub ZZ"));
+            Assert.Equal("alpha\\\nbravo ZZ<br>\n", Saved("alpha<br>\nbravo<br>\n", "bravo", "bravo ZZ"));
+
+            var seat = Loaded("# Title<br>sub\n\nUse `x`  \nnext\n");
+            Assert.Equal("Title" + ParaText.Line + "sub", ParaText.Text(seat.Doc.Open(Doc.Body), 0, Specs).Substring(0, 9));
+            Assert.Contains("x" + ParaText.Line + "next", ParaText.Text(seat.Doc.Open(Doc.Body), ParaText.Starts(seat.Doc.Open(Doc.Body), Specs)[1], Specs));
+        }
+
+        // PR #229 review (Markdown.cs, two trailing breaks and a break before spaces): a break
+        // followed only by spaces wrote a \ that ended the block once the file's trailing spaces
+        // went, so it read back as a literal backslash in a locked block; a break followed by
+        // spaces and text wrote that line's indent, which the reader drops, so the block locked on
+        // load. Breaks followed by spaces only write as <br>, and a line that follows a \ break
+        // loses its indent in the keep check, as the reader joins it. Each block saves, loads
+        // editable (the spaces gone, as trailing spaces are), and saves again byte for byte.
+        // Fails if any row loads raw, gains a backslash, or a second save moves a byte.
+        [Theory]
+        [Trait("Priority", "P0")]
+        [InlineData("a\u2028  ", "a\u2028")]
+        [InlineData("a\u2028 \u2028", "a\u2028\u2028")]
+        [InlineData("a\u2028\u2028", "a\u2028\u2028")]
+        [InlineData("a\u2028  b", "a\u2028b")]
+        [InlineData("a \u2028 b", "a \u2028b")]
+        public void A_line_break_before_spaces_saves_a_block_that_loads_editable(string typed, string loaded)
+        {
+            var file = "alpha\n\nnext\n";
+            var seat = Loaded(file);
+            seat.ReadBack(Doc.Body, 0, typed, typed.Length);
+            var saved = Layout.Save(file, seat.Doc, Specs);
+
+            Assert.Equal("text", Shown(saved, 1));
+            var again = Loaded(saved);
+            Assert.Equal(loaded, ParaText.Text(again.Doc.Open(Doc.Body), 0, Specs));
+            Assert.Equal(saved, Layout.Save(saved, again.Doc, Specs));
+        }
+
+        // PR #229 review round 4 (Markdown.cs:671): in a file, "a", Shift+Enter, then " b" typed live
+        // (text after the space, not trailing spaces) wrote "a\" and " b", and the file reader trims
+        // the line after a \ (as CommonMark drops those spaces), so the view no longer read back
+        // and a later Edit was refused. The writer leaves the spaces out, as after a <br>: they stay
+        // in the model, mapped to nothing. Fails if an Edit elsewhere or one of that line is
+        // refused, or the save does not load back as the text it shows.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_space_typed_after_a_line_break_before_text_keeps_later_Edits_in_a_file()
+        {
+            var file = "alpha\n\nnext\n";
+            var seat = Loaded(file);
+            seat.ReadBack(Doc.Body, 0, "a" + ParaText.Line + " b", 4);
+            Assert.Equal("a\\\nb\n\nnext", seat.Read(Markdown.File).Text);
+
+            Assert.Null(seat.Edit(Markdown.File, new List<FindReplace> { new FindReplace("next", "nest") }).Error);
+            Assert.Null(seat.Edit(Markdown.File, new List<FindReplace> { new FindReplace("a\\\nb", "a\\\nbc") }).Error);
+            var saved = Layout.Save(file, seat.Doc, Specs);
+            Assert.Equal("a\\\nbc\n\nnest\n", saved);
+            Assert.Equal("a" + ParaText.Line + "bc", ParaText.Text(Loaded(saved).Doc.Open(Doc.Body), 0, Specs));
+        }
+
+        // PR #229 review (Markdown.cs:740): an equation between two typed backticks was written
+        // inside a code span ("a`$x$`b"), which reads back as code text, and the saved file kept
+        // that text. The first backtick is escaped, so the equation saves as math and the backticks
+        // as text. Fails if the save writes a code span around the object, or the reload loses it.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void An_equation_between_two_backticks_saves_as_math_and_reads_back()
+        {
+            var file = "alpha\n\nnext\n";
+            var seat = Loaded(file);
+            seat.ReadBack(Doc.Body, 0, "a``b", 4);
+            seat.Select(Sel.Caret(Doc.Body, 3));
+            seat.Execute(Editor.Core.Commands.Commands.Object(Markdown.Equation, "x"));
+            var saved = Layout.Save(file, seat.Doc, Specs);
+
+            Assert.Equal("a\\`$x$`b\n\nnext\n", saved);
+            var again = Loaded(saved);
+            var flow = again.Doc.Open(Doc.Body);
+            Assert.Equal("a`" + ParaText.Island + "`b", ParaText.Text(flow, 0, Specs));
+            Assert.Equal("x", ParaText.Source(again.Doc, Doc.Body, flow.Items.Find(item => item.Kind == ItemKind.Object), Specs));
+        }
+
+        // PR #229 review: a block whose writer's text only spells the same read otherwise
+        // stays editable: a _ the writer escapes (one before a space or at the end), a code span
+        // whose fence is longer than it needs or unpadded, and a line break inside a code span
+        // (the writer closes the span before it and opens it again after). A save with no edit
+        // keeps the bytes; an edit writes the writer's spelling. Fails if any of them locks, or a
+        // save moves a byte of a block nobody edited.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_block_the_writer_only_spells_otherwise_stays_editable()
+        {
+            foreach (var file in new[] { "a x_ b\n", "end_\n", "Use ``x`` here\n", "Use ``a`b`` here\n", "Use `` x `` here\n", "Use `a  \nb` here\n", "Use `a\\\nb` here\n" })
+            {
+                Assert.Equal("text", Shown(file, 1));
+                Assert.Equal(file, Saved(file, null, null));
+            }
+
+            Assert.Equal("a x\\_ b ZZ\n", Saved("a x_ b\n", " b", " b ZZ"));
+            Assert.Equal("Use `x` here ZZ\n", Saved("Use ``x`` here\n", "here", "here ZZ"));
+            Assert.Equal("Use `` a`b `` here ZZ\n", Saved("Use ``a`b`` here\n", "here", "here ZZ"));
+            Assert.Equal("Use `a`\\\n`b` here ZZ\n", Saved("Use `a  \nb` here\n", "here", "here ZZ"));
+            Assert.Equal("raw:A *lone star", Shown("A *lone star\n", 1));
+        }
+
+        // PR #229 review question: Type and Paste refuse a locked block; a look over a range that
+        // holds one now goes around it (one Set per side), so the block stays atomic while the text
+        // beside it takes the look. Fails if bold, a colour or a sup that takes sub off lands on
+        // the locked block, or if the text around it is not changed, or the block's bytes move.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_look_over_a_locked_block_goes_around_it()
+        {
+            var text = "Para\n\n```\ncode\n```\n\nTail\n";
+            var seat = Loaded(text);
+            var body = seat.Doc.Open(Doc.Body);
+            seat.Select(new Sel(new Pos(Doc.Body, 0, Bias.Before), new Pos(Doc.Body, body.Items.Count, Bias.Before)));
+            seat.Execute(Commands.Commands.Toggle(SpecTable.Bold));
+            seat.Execute(Commands.Commands.Mark(SpecTable.Color, "red"));
+            seat.Execute(Commands.Commands.Toggle(SpecTable.Sub));
+            seat.Execute(Commands.Commands.Toggle(SpecTable.Super));
+            var locked = 0;
+            foreach (var item in body.Items)
+            {
+                if (item.Type != Markdown.Raw) continue;
+                locked++;
+                Assert.Equal(1, item.Props.Count);
+            }
+
+            Assert.Equal(1, locked);
+            Assert.Equal(SpecTable.On, body.Items[1].Props.Get(SpecTable.Bold));
+            Assert.Equal(SpecTable.On, body.Items[body.Items.Count - 1].Props.Get(SpecTable.Super));
+            Assert.Equal("<sup>**Para**</sup>\n\n```\ncode\n```\n\n<sup>**Tail**</sup>\n", Layout.Save(text, seat.Doc, Specs));
+        }
+
+        // A block stays editable only when the writer
+        // writes it back as its own text, soft wraps joined. Fails if a fence, front matter, a block
+        // whose read drops a look (a javascript: link), a * that opens nothing (the writer
+        // escapes it), a * bullet (an edit writes it as -, which splits the
+        // list) or an ordered item that starts a list at 2 reads as items, or if a wrapped
+        // paragraph, a - item, an ordered item that continues a numbered list, *italic* or a lone ~
+        // reads as raw.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_block_the_writer_would_change_reads_as_one_locked_raw_block_with_its_text()
+        {
+            Assert.Equal("text", Shown("See [ADR-0001](ADR-0001-architecture-overview.md) and [x](../a/b.md).\n", 1));
+            Assert.Equal("raw:See [x](javascript:y).", Shown("See [x](javascript:y).\n", 1));
+            Assert.Equal("raw:See [x](//evil.example/y).", Shown("See [x](//evil.example/y).\n", 1));
+
+            Assert.Equal("raw:A *lone star", Shown("A *lone star\n", 1));
+            Assert.Equal("text", Shown("A *italic* word\n", 1));
+            Assert.Equal("text", Shown("See ~/x and a~b\n", 1));
+            Assert.Equal("text", Shown("<u>~~both~~</u> and ~~*x*~~ and <mark>**y**</mark>\n", 1));
+            Assert.Equal("raw:* star", Shown("* star\n\n2. two\n", 1));
+            Assert.Equal("raw:2. two", Shown("* star\n\n2. two\n", 2));
+            Assert.Equal("text", Shown("1. one\n2. two\n", 2));
+            Assert.Equal("raw:```js\nvar x;\n\ny();\n```", Shown("Intro\n\n```js\nvar x;\n\ny();\n```\n\nEnd\n", 2));
+            Assert.Equal("raw:---\ntitle: T\n---", Shown("---\ntitle: T\n---\n\n# Head\n", 1));
+            Assert.Equal("text", Shown("Hello\nwrapped\nworld\n", 1));
+            Assert.Equal("text", Shown("# Head\n\n- a\n- b\n", 3));
+        }
+
+        // The writer's own SMILES fence reads back as a SMILES object, not a locked raw block, and a
+        // save keeps it byte for byte. Fails if the layout check joins the fence's lines (the
+        // structure then reloads as code that cannot be edited).
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_smiles_fence_the_writer_wrote_reads_back_as_a_smiles_object()
+        {
+            var text = "Intro\n\n```smiles\nCC(=O)Oc1ccccc1C(=O)O\n```\n";
+            Assert.Equal("text", Shown(text, 2));
+            var read = Markdown.ReadFile(text);
+            Assert.Contains(read.Items, item => item.Type == Markdown.Smiles && item.Text == "CC(=O)Oc1ccccc1C(=O)O");
+            Assert.Equal(text, Saved(text, null, null));
+            Assert.Equal("raw:```smiles\nCCO\nCCN\n```", Shown("Intro\n\n```smiles\nCCO\nCCN\n```\n", 2));
+        }
+
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_CRLF_file_stays_CRLF_an_edited_paragraph_is_one_line_and_list_spacing_stays()
+        {
+            var crlf = "# T\r\n\r\nOne\r\ntwo  \r\n\r\n- a\r\n- b\r\n";
+            Assert.Equal(crlf, Saved(crlf, null, null));
+            Assert.Equal("# T\r\n\r\nUno two\r\n\r\n- a\r\n- b\r\n", Saved(crlf, "One", "Uno"));
+
+            Assert.Equal("- a\n- bX\n- c\n", Saved("- a\n- b\n- c\n", "- b", "- bX"));
+            Assert.Equal("- a\n\n- bX\n\n- c\n", Saved("- a\n\n- b\n\n- c\n", "- b", "- bX"));
+        }
+
+        // Two defects where a no-edit save changed bytes. One: a line of only spaces and
+        // tabs was not blank, so it joined a paragraph, or a loose list read tight. Two: a lone CR or
+        // a NUL in a raw block was dropped from its stored source, so the block no longer matched.
+        // Fails if any of these files saves with no edit as other bytes, or y reads as raw.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_tab_only_line_is_blank_and_a_raw_block_keeps_a_lone_CR_or_a_NUL()
+        {
+            foreach (var file in new[] { "x\n\t\n", "\t\n", "x\n\n\t\n", "x\n \t \n\ny\n", "- a\n\t\n- b\n", "x\n\n\t\ny\n", "A\rB\n", "a\u0000b\n", "```\na\rb\u0000c\n```\n" })
+            {
+                Assert.Equal(file, Saved(file, null, null));
+            }
+
+            Assert.Equal("text", Shown("x\n\n\t\ny\n", 2));
+        }
+
+        // PR #229 review: a block whose first line is only control characters, wrapped onto a second
+        // line, trimmed its normal text to nothing and indexed past its end, so the load threw. Fails
+        // if the file does not load, if the block is not raw with its own source (the editor drops a
+        // control character), or if a save, with no edit or with the neighbour edited, changes it.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_block_whose_first_line_is_control_characters_loads_raw_and_saves_byte_for_byte()
+        {
+            var file = "\u0001\u0002\nb\n\nNeighbour para.\n";
+            Assert.Equal("raw:\u0001\u0002\nb", Shown(file, 1));
+            Assert.Equal(file, Saved(file, null, null));
+            Assert.Equal(file.Replace("Neighbour", "Next"), Saved(file, "Neighbour", "Next"));
+        }
+
+        // PR #229 review round 3 (Layout.cs:112): Save matched old blocks against new ones with a
+        // table as large as both counts multiplied, whatever their size, and the demo page hands it
+        // any file and any document. Over Layout.MaxChars or Layout.MaxLines, a file on disk is
+        // refused (null) and the editor's Markdown comes back as it is, with no layout work (the
+        // product's size check refuses that text). Fails if Save lays out either: the wrapped
+        // paragraph keeps its file bytes, or an oversized file gets a save text. The editor's side
+        // is over in lines here: Markdown 256 KiB long takes the writer itself over a second.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void Save_lays_out_no_text_over_its_bounds()
+        {
+            var file = "Para one\nwrapped\n";
+            var seat = Loaded(file);
+            Assert.Equal(file, Layout.Save(file, seat.Doc, Specs));
+
+            // 2,501 one-letter paragraphs after it, each a line and a blank line: over MaxLines.
+            var many = Appended(Loaded(file).Doc, (Layout.MaxLines / 2) + 1, 1);
+            var now = Markdown.Write(many.Open(Doc.Body), Specs, many).Text;
+            Assert.StartsWith("Para one wrapped", now, System.StringComparison.Ordinal);
+            Assert.Equal(now, Layout.Save(file, many, Specs));
+
+            Assert.Null(Layout.Save(file + new string('x', Layout.MaxChars), seat.Doc, Specs));
+            var blocks = new System.Text.StringBuilder(file);
+            for (var i = 0; i < Layout.MaxLines / 2; i++) blocks.Append("\nb\n");
+            Assert.Null(Layout.Save(blocks.ToString(), seat.Doc, Specs));
+        }
+
+        // PR #229 review round 3 (found under Layout.cs:112): new blocks after a file's last block
+        // took its line ending, one line feed, as their separator, so new paragraphs read as one
+        // wrapped paragraph and the read-back check gave them a blank line one block per pass, each pass re-reading
+        // the whole text: 400 paragraphs took 3 s, and EditorDocument.Fits runs Save on every
+        // browser batch. Fails if the save of 1,000 new paragraphs reads its whole result back more
+        // than once (it took a pass per paragraph before; round 4 counts passes, not milliseconds),
+        // or if the save text of a small case differs by a byte from what the old one-per-pass loop
+        // made (list items and headings joined by one line feed, paragraphs by a blank line, CR LF kept).
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void New_paragraphs_at_a_files_end_save_in_one_pass_with_the_same_bytes()
+        {
+            var file = "Para one\nwrapped\n";
+            var many = Appended(Loaded(file).Doc, 1000, 1);
+            int passes;
+            var saved = Layout.Save(file, many, Specs, out passes);
+            Assert.Equal(file + "\n" + string.Join("\n\n", System.Linq.Enumerable.Repeat("x", 1000)) + "\n", saved);
+            Assert.Equal(1, passes);
+
+            Assert.Equal("A\n\nB\n\nx\n\ny\n", Added("A\n\nB\n", "x|y"));
+            Assert.Equal("- a\n\n- b\n- c\n", Added("- a\n", "- b|- c"));
+            Assert.Equal("- a\n\nx\n\ny\n", Added("- a\n", "x|y"));
+            Assert.Equal("# T\n\n# U\nx\n- l\n- m\n", Added("# T\n", "# U|x|- l|- m"));
+            Assert.Equal("Para\r\n\r\nx\r\n\r\ny\r\n", Added("Para\r\n", "x|y"));
+        }
+
+        // The save of the file after an Edit adds blocks (| between them) after its last block.
+        private static string Added(string file, string blocks)
+        {
+            var seat = Loaded(file);
+            var last = file.TrimEnd('\r', '\n');
+            Assert.Null(seat.Edit(Markdown.File, new List<FindReplace> { new FindReplace(last, last + "\n\n" + blocks.Replace("|", "\n\n")) }).Error);
+            return Layout.Save(file, seat.Doc, Specs);
+        }
+
+        // The doc with that many paragraphs of that many x at the end of its body.
+        private static Doc Appended(Doc doc, int paragraphs, int length)
+        {
+            var items = new List<Item>();
+            for (var p = 0; p < paragraphs; p++)
+            {
+                items.Add(Item.OfBreak(Props.Empty));
+                items.AddRange(Item.Chars(new string('x', length), Props.Empty));
+            }
+
+            new Ops.InsertOp(Doc.Body, doc.Open(Doc.Body).Items.Count, items.ToArray()).Apply(doc, Specs, null);
+            return doc;
+        }
+
+        // PR #229 review round 3 (Markdown.cs:633): a line of three backticks whose info string holds
+        // a backtick opened a fence, which ran to the end of the file and locked every block after
+        // it as raw text. CommonMark: such a line opens no fence. A tilde fence may hold a backtick
+        // in its info string. Fails if the paragraph after the line is not its own editable block,
+        // if a save is not the file byte for byte, or if the tilde fence stops being one block.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_backtick_fence_whose_info_string_holds_a_backtick_opens_no_fence()
+        {
+            var file = "```js`x\n\nbravo para.\n\nNeighbour para.\n";
+            Assert.Equal("raw:```js`x", Shown(file, 1));
+            Assert.Equal("text", Shown(file, 2));
+            Assert.Equal("text", Shown(file, 3));
+            Assert.Equal(file, Saved(file, null, null));
+            Assert.Equal(file.Replace("bravo", "bravo ZZ"), Saved(file, "bravo para.", "bravo ZZ para."));
+
+            var tilde = "~~~js`x\ncode\n~~~\n\nNeighbour para.\n";
+            Assert.Equal("raw:~~~js`x\ncode\n~~~", Shown(tilde, 1));
+            Assert.Equal(tilde, Saved(tilde, null, null));
+        }
+
+        // The tester's construct sweep (67 cases): one construct and a
+        // neighbour paragraph per file. Fails if (a) a save with no edit is not the file byte for
+        // byte, (c) an edit of the neighbour changes anything else, or (b) an edit inside the
+        // construct neither leaves it locked (the agent's edit lands verbatim) nor comes out as the
+        // file with the edit, or as the case's own text where only layout moves (a joined wrap, the
+        // writer's - or 1.).
+        [Theory]
+        [MemberData(nameof(Sweep))]
+        [Trait("Priority", "P0")]
+        public void A_construct_saves_byte_for_byte_and_an_edit_inside_locks_or_is_exact(string name, string text, string find, string edited)
+        {
+            Assert.True(name.Length > 0);
+            Assert.Equal(text, Saved(text, null, null));
+            Assert.Equal(text.Replace("Neighbour para.", "Neighbour ZZ para."), Saved(text, "Neighbour para.", "Neighbour ZZ para."));
+            var at = text.IndexOf(find, System.StringComparison.Ordinal);
+            var read = Markdown.ReadFile(text);
+            var plain = text.Substring(0, at) + find + " ZZ" + text.Substring(at + find.Length);
+            Assert.True(edited == null || !IsRaw(read, read.BlockOf(at)), "a case with its own edited text reads as text");
+            Assert.Equal(IsRaw(read, read.BlockOf(at)) || edited == null ? plain : edited, Saved(text, find, find + " ZZ"));
+        }
+
+        public static IEnumerable<object[]> Sweep()
+        {
+            return SweepCases;
+        }
+
+        private static readonly object[][] SweepCases =
+        {
+            new object[] { "indented code", "Intro alpha.\n\n    code bravo\n    more\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "indented code (tab)", "Intro alpha.\n\n\tcode bravo\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "HTML block div", "<div class=\"x\">\nbravo inside\n</div>\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "HTML comment block", "<!-- bravo comment -->\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "inline HTML", "Text with <span class=\"k\">bravo</span> inline charlie.\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "inline HTML br", "Line one<br>line two charlie.\n\nNeighbour para.\n", "charlie", "Line one\\\nline two charlie ZZ.\n\nNeighbour para.\n" },
+            new object[] { "ref link full", "See [bravo][r1] and charlie.\n\n[r1]: https://example.com \"T\"\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "ref link shortcut", "See [bravo] and charlie.\n\n[bravo]: https://e.com\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "ref definition itself", "See [bravo] here.\n\n[bravo]: https://e.com/delta\n\nNeighbour para.\n", "delta", null },
+            new object[] { "autolink url", "Visit <https://example.com> and charlie.\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "autolink email", "Mail <a@b.co> and charlie.\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "bare url", "Visit https://example.com and charlie.\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "inline link w/ title", "A [bravo](http://x.y \"t\") charlie.\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "entity refs", "Fish &amp; chips &copy; &#35; &#x22; charlie.\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "nbsp entity", "Keep&nbsp;together charlie.\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "backslash escapes", "Not \\*em\\* and \\[x\\] charlie.\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "plus bullets", "+ alpha\n+ bravo\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "star bullets", "* alpha\n* bravo\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "ordered start 3", "3. alpha\n4. bravo\n\nNeighbour para.\n", "bravo", "3. alpha\n1. bravo ZZ\n\nNeighbour para.\n" },
+            new object[] { "ordered start 0", "0. alpha\n1. bravo\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "ordered N)", "1) alpha\n2) bravo\n\nNeighbour para.\n", "bravo", "1) alpha\n1) bravo ZZ\n\nNeighbour para.\n" },
+            new object[] { "styled list", "1) alpha <!-- list: a) -->\n2) bravo <!-- list: a) -->\n\nNeighbour para.\n", "bravo", "1) alpha <!-- list: a) -->\n1) bravo ZZ <!-- list: a) -->\n\nNeighbour para.\n" },
+            new object[] { "lazy para continuation", "alpha line\n   lazy bravo\n\nNeighbour para.\n", "bravo", "alpha line lazy bravo ZZ\n\nNeighbour para.\n" },
+            new object[] { "lazy list continuation", "- alpha item\nlazy bravo\n\nNeighbour para.\n", "bravo", "- alpha item lazy bravo ZZ\n\nNeighbour para.\n" },
+            new object[] { "lazy quote continuation", "> alpha quote\nlazy bravo\n\nNeighbour para.\n", "bravo", "> alpha quote lazy bravo ZZ\n\nNeighbour para.\n" },
+            new object[] { "nested quote", "> outer alpha\n>\n> > inner bravo\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "quote with list", "> - alpha\n> - bravo\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "break ***", "alpha para.\n\n***\n\nNeighbour para.\n", "alpha", null },
+            new object[] { "break ___", "alpha para.\n\n___\n\nNeighbour para.\n", "alpha", null },
+            new object[] { "break - - -", "alpha para.\n\n- - -\n\nNeighbour para.\n", "alpha", null },
+            new object[] { "table no leading pipe", "a | b\n--|--\nbravo | c\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "table alignment", "| a | b | c |\n|:--|:-:|--:|\n| bravo | x | y |\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "table escaped pipe", "| a | b |\n|---|---|\n| bravo \\| x | y |\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "image", "An image ![alt bravo](x.png) and charlie.\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "image alone", "![alt bravo](x.png)\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "code span backtick inside", "Use `` a`b `` and charlie.\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "code span plain", "Use `bravo()` and charlie.\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "__strong__ _em_", "Some __bravo__ and _delta_ charlie.\n\nNeighbour para.\n", "charlie", "Some **bravo** and *delta* charlie ZZ.\n\nNeighbour para.\n" },
+            new object[] { "*em* **strong**", "Some **bravo** and *delta* charlie.\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "intraword underscore", "snake_case_word charlie.\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "strikethrough", "Some ~~bravo~~ charlie.\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "task list", "- [ ] alpha\n- [x] bravo\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "setext h1 (K3)", "Title bravo\n===========\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "closed atx (K4)", "## Head bravo ##\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "hard break 2sp (K6)", "one bravo  \ntwo\n\nNeighbour para.\n", "two", "one bravo\\\ntwo ZZ\n\nNeighbour para.\n" },
+            new object[] { "hard break bs (K6)", "one bravo\\\ntwo\n\nNeighbour para.\n", "two", null },
+            new object[] { "footnote", "Text[^1] charlie.\n\n[^1]: note bravo\n\nNeighbour para.\n", "charlie", null },
+            new object[] { "fence in list item", "- item alpha\n\n  ```\n  code\n  ```\n\n- item bravo\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "heading with inline code", "## Use `x` bravo\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "html entity in heading", "## Fish &amp; bravo\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "long wrapped para", "alpha one\ntwo three\nfour bravo\n\nNeighbour para.\n", "bravo", "alpha one two three four bravo ZZ\n\nNeighbour para.\n" },
+            new object[] { "K1 tab-blank in list", "- a\n\t\n- b\n\nNeighbour para.\n", "- b", null },
+            new object[] { "K2 lone CR", "A\rB bravo\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "K7 list continuation indent", "- item one\n  continues bravo\n\nNeighbour para.\n", "bravo", "- item one continues bravo ZZ\n\nNeighbour para.\n" },
+            new object[] { "K8 spaces separator", "alpha bravo\n   \nNeighbour para.\n", "bravo", null },
+            new object[] { "star list 3 items edit middle", "* alpha\n* bravo\n* delta\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "ordered N. renumbered", "1. alpha\n1. bravo\n1. delta\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "emphasis star in para", "Some *delta* word bravo.\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "link para relative", "See [ADR](docs/a.md) bravo.\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "table in list", "- item alpha\n\n  | a | b |\n  |---|---|\n  | bravo | 2 |\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "table in quote", "> | a | b |\n> |---|---|\n> | bravo | 2 |\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "ragged table", "| a | b |\n|---|---|\n| bravo |\n| 1 | 2 | 3 |\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "deep nest edit", "- a\n  - b\n    - c\n      - bravo\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "nested fence (K24)", "````md\n```inner bravo\n```\n````\n\nx\n\n\n\n   \nNeighbour para.\n", "bravo", null },
+            new object[] { "fence closed with text after (K24)", "```\ncode bravo\n``` not a close\n```\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "wrap before a code span (cause 1)", "Alpha said\n`Code` bravo.\n\nNeighbour para.\n", "bravo", "Alpha said `Code` bravo ZZ.\n\nNeighbour para.\n" },
+            new object[] { "wrap before bold (cause 1)", "Alpha said\n**Done:** bravo.\n\nNeighbour para.\n", "bravo", "Alpha said **Done:** bravo ZZ.\n\nNeighbour para.\n" },
+            new object[] { "wrap before a number with no space (cause 1)", "Alpha said\n2.5 bravo.\n\nNeighbour para.\n", "bravo", "Alpha said 2.5 bravo ZZ.\n\nNeighbour para.\n" },
+            new object[] { "code spans keep their text (cause 2)", "Use `a[0]*b_c`, `` x`y `` and `\\d` bravo.\n\nNeighbour para.\n", "bravo", "Use `a[0]*b_c`, `` x`y `` and `\\d` bravo ZZ.\n\nNeighbour para.\n" },
+            new object[] { "numbered heading (cause 4)", "### 1. What bravo\n\nNeighbour para.\n", "bravo", "### 1. What bravo ZZ\n\nNeighbour para.\n" },
+            new object[] { "line that starts a list stays (cause 1)", "Alpha said\n- bravo\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "line that starts a heading stays (cause 1)", "Alpha said\n# bravo\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "two tables edit 2nd", "| a |\n|---|\n| 1 |\n\n| b |\n|---|\n| bravo |\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "heading then lazy", "# Head\nbravo para\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "list item two paras", "- alpha\n\n  second bravo\n- delta\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "ordered wrapped item", "1. alpha\n   wraps bravo\n\nNeighbour para.\n", "bravo", "1. alpha wraps bravo ZZ\n\nNeighbour para.\n" },
+            new object[] { "quote wrapped lazy", "> alpha\n> wraps bravo\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "one CRLF line in an LF file (K32)", "Intro alpha.\n\nbravo line\r\n\nNeighbour para.\n", "bravo", null },
+            new object[] { "one LF line in a CRLF file (K32)", "Intro alpha.\r\n\r\nbravo line\n\r\nNeighbour para.\r\n", "bravo", null },
+            new object[] { "mixed endings, wrapped paragraph edited (K32)", "# T\r\n\r\nalpha line\nwraps bravo\r\n\r\n- item\n- two\r\n\nNeighbour para.\n", "bravo", "# T\r\n\r\nalpha line wraps bravo ZZ\r\n\r\n- item\n- two\r\n\nNeighbour para.\n" },
+            new object[] { "mixed endings, list item edited (K32)", "# T\r\n\r\nalpha line\nwraps here\r\n\r\n- item\n- two\r\n\nNeighbour para.\n", "two", null },
+        };
+
+        // A save never writes a misread file. Fails if a paragraph typed after
+        // a fence with no closing line is saved inside the code, or if the fence gets a closing
+        // line while nothing follows it. Also fails if a paragraph typed after the file's last
+        // block (front matter here) follows it without a blank line (advisory, same scenario), or
+        // if the file's ending is written twice, after that block and at the end.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_paragraph_after_an_unclosed_fence_closes_the_fence_first()
+        {
+            Assert.Equal("# Head\n\nPara\n\n```js\nvar x = 1;\nno close\n```\n\nHello ZZ\n", TypedAtEnd("# Head\n\nPara\n\n```js\nvar x = 1;\nno close\n"));
+            Assert.Equal("---\ntitle: x\n---\n\nHello ZZ\n", TypedAtEnd("---\ntitle: x\n---\n"));
+            Assert.Equal("Last\n\nHello ZZ\n\n\n", TypedAtEnd("Last\n\n\n"));
+            Assert.Equal("   \n\nHello ZZ\n\n  \n\t\n", TypedAtEnd("   \n\n  \n\t\n"));
+        }
+
+        // The file saved after Enter and "Hello ZZ" at its end; a save before that must be the file.
+        private static string TypedAtEnd(string file)
+        {
+            var seat = Loaded(file);
+            Assert.Equal(file, Layout.Save(file, seat.Doc, Specs));
+            var end = seat.Doc.Open(Doc.Body).Items.Count;
+            seat.Select(new Sel(new Pos(Doc.Body, end, Bias.Before), new Pos(Doc.Body, end, Bias.Before)));
+            seat.Execute(Commands.Commands.Enter);
+            seat.Execute(Commands.Commands.Type("Hello ZZ"));
+            return Layout.Save(file, seat.Doc, Specs);
+        }
+
+        // A block's trailing whitespace is layout. A seat typing
+        // "word " leaves a trailing space a file reads as nothing. Fails if the file lane's Edit
+        // then throws or refuses instead of applying, or if the edit takes the typed space away.
+        // Also fails if text a format truly cannot hold (a locked source, read as plain Markdown)
+        // throws instead of refusing (not_kept, with why).
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void An_edit_applies_while_a_paragraph_ends_in_a_typed_space()
+        {
+            var file = "Hello\n\nNext para.\n";
+            var seat = Loaded(file);
+            seat.Select(new Sel(new Pos(Doc.Body, 6, Bias.Before), new Pos(Doc.Body, 6, Bias.Before)));
+            seat.Execute(Commands.Commands.Type(" word "));
+            var edit = seat.Edit(Markdown.File, new List<FindReplace> { new FindReplace("Next para.", "Next ZZ para.") });
+            Assert.Null(edit.Error);
+
+            var fenced = Loaded("```js\nvar x = 1;\n```\n");
+            var refused = TextEdit.Plan(fenced.Doc.Open(Doc.Body), Specs, new Ops.Ids(""), new List<FindReplace> { new FindReplace("x = 1", "x = 7") }, Markdown.Instance, fenced.Doc);
+            Assert.Equal(EditResult.NotKept, refused.Error);
+            Assert.Contains("does not read back as", refused.Lost[0]);
+            Assert.Equal("Hello word \n\nNext ZZ para.\n", Layout.Save(file, seat.Doc, Specs));
+        }
+
+        // A locked island is atomic, and typing over one types nothing. Fails if typing
+        // over a selection that holds a locked fence changes anything or says nothing, if deleting it leaves an empty paragraph (a <br>), or
+        // if Backspace or Delete beside it joins text onto its lines: the first press selects it,
+        // the second deletes it whole (as editors treat images). Also fails if the plain markdown lane throws on a doc that holds a locked block.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_locked_block_is_atomic_and_text_never_joins_onto_its_lines()
+        {
+            var file = "# T\n\nBefore para.\n\n```js\nvar x = 1;\n```\n\nAfter para.\n";
+            var gone = "# T\n\nBefore para.\n\nAfter para.\n";
+            Assert.Equal(file, Pressed(file, 0, 1, Commands.Commands.Type("Q")));
+            Assert.Equal(gone, Pressed(file, 0, 1, Commands.Commands.Backspace));
+            Assert.Equal(file, Pressed(file, 2, 2, Commands.Commands.Backspace));
+            Assert.Equal(gone, Pressed(file, 2, 2, Commands.Commands.Backspace, Commands.Commands.Backspace));
+            Assert.Equal(file, Pressed(file, -1, -1, Commands.Commands.Delete));
+            Assert.Equal(gone, Pressed(file, -1, -1, Commands.Commands.Delete, Commands.Commands.Delete));
+
+            // A caret in the block's own paragraph, just before or after it, picks it first too.
+            Assert.Equal(file, Pressed(file, 0, 0, Commands.Commands.Delete));
+            Assert.Equal(file, Pressed(file, 1, 1, Commands.Commands.Backspace));
+            Assert.Equal(gone, Pressed(file, 1, 1, Commands.Commands.Backspace, Commands.Commands.Backspace));
+            Assert.Equal("```js\nvar x = 1;\n```\n\nNext\n", Pressed("```js\nvar x = 1;\n```\n\nNext\n", 0, 1, Commands.Commands.Type("Q")));
+
+            // Typing over a selection that holds a locked block types nothing and says why.
+            var typed = Loaded(file);
+            var o = typed.Doc.Open(Doc.Body).Items.FindIndex(item => item.Props.Get(SpecTable.Locked) != null);
+            typed.Select(new Sel(new Pos(Doc.Body, o - 5, Bias.Before), new Pos(Doc.Body, o + 3, Bias.Before)));
+            var depth = typed.UndoDepth;
+            typed.Execute(Commands.Commands.Type("Q"));
+            Assert.Equal("Locked block in the selection", typed.Status);
+            Assert.Equal(depth, typed.UndoDepth);
+            Assert.Equal(file, Layout.Save(file, typed.Doc, Specs));
+
+            // A paste over it follows typing.
+            typed.Paste(null, "PASTED");
+            Assert.Equal("Locked block in the selection", typed.Status);
+            Assert.Equal(file, Layout.Save(file, typed.Doc, Specs));
+            Assert.Equal("Next\n", Pressed("```js\nvar x = 1;\n```\n\nNext\n", 0, 1, Commands.Commands.Backspace));
+
+            var seat = Loaded(file);
+            var edit = seat.Edit(Markdown.Format, new List<FindReplace> { new FindReplace("var x = 1;", "var x = 7;") });
+            Assert.Null(edit.Error);
+            Assert.Equal(file.Replace("var x = 1;", "var x = 7;"), Layout.Save(file, seat.Doc, Specs));
+        }
+
+        // Narrowed: an outside write deletes the text just before a tab's caret
+        // (" pending") and appends a fence. The tab's next letters, anchored after the hidden text,
+        // stay in their paragraph, whether they cross the write in flight or come after it. Fails
+        // if the new block is placed ahead of the hidden run, so the letters land in the fence.
+        [Theory]
+        [Trait("Priority", "P0")]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void Text_typed_after_text_an_outside_write_deleted_stays_out_of_the_block_it_appended(bool inFlight)
+        {
+            var relay = new Editor.Tests.Shared.Relay("", 2);
+            var tab = relay.Seats[0];
+            tab.Edit(Markdown.File, new List<FindReplace> { new FindReplace("", "# Agent\n\nOne para\n\nThree para\n") });
+            tab.Edit(Markdown.File, new List<FindReplace> { new FindReplace("Three para", "Three para pending") });
+            relay.Drain();
+            tab.Select(Sel.Caret(Doc.Body, tab.Doc.Open(Doc.Body).Items.Count));
+
+            relay.Seats[1].Edit(Markdown.File, new List<FindReplace> { new FindReplace("Three para pending", "Three para\n\n```\nunclosed fence") });
+            relay.StepUp(1);
+            if (!inFlight) relay.Drain();
+            tab.Execute(Commands.Commands.Type(" more"));
+            relay.Drain();
+
+            var text = tab.Read(Markdown.File).Text;
+            Assert.True(text.StartsWith("# Agent\n\nOne para\n\nThree para more\n\n```\nunclosed fence", System.StringComparison.Ordinal), text);
+            Assert.Null(relay.Verdict());
+        }
+
+        // The file saved after commands over body items from..to, counted from its locked object.
+        // In the file lane an empty paragraph is layout. Fails if Enter at a
+        // paragraph's end, once or twice, saves a "<br>" line into the file, if the save is refused,
+        // or if a "<br>" line the file already had is not kept byte for byte.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void An_empty_paragraph_saves_as_nothing_and_a_br_the_file_had_stays()
+        {
+            var file = "alpha\n\nbravo\n";
+            Assert.Equal(file, Entered(file, 6, Commands.Commands.Enter));
+            Assert.Equal(file, Entered(file, 6, Commands.Commands.Enter, Commands.Commands.Enter));
+            Assert.Equal("alpha\n\nx\n\nbravo\n", Entered(file, 6, Commands.Commands.Enter, Commands.Commands.Type("x")));
+            Assert.Equal("bravo\n", Entered(file, 6, Commands.Commands.Backspace, Commands.Commands.Backspace, Commands.Commands.Backspace, Commands.Commands.Backspace, Commands.Commands.Backspace));
+
+            Assert.Equal("\n", Entered("alpha\n", 6, Commands.Commands.Backspace, Commands.Commands.Backspace, Commands.Commands.Backspace, Commands.Commands.Backspace, Commands.Commands.Backspace));
+
+            var br = "alpha\n\n<br>\n\nbravo\n";
+            Assert.Equal(br, Layout.Save(br, Loaded(br).Doc, Specs));
+            Assert.Equal("alpha\n\n<br>\n\nbravo Z\n", Saved(br, "bravo", "bravo Z"));
+        }
+
+        // The reader is more lenient than CommonMark: "**word **para" is
+        // no bold to CommonMark, but the reader reads it as bold. Its block must lock rather than
+        // show a bold the file does not have, and the writer never makes one. Fails if it reads as text.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_bold_with_a_space_inside_its_markers_locks()
+        {
+            Assert.StartsWith("raw:**word **para", Shown("**word **para\n\nNext\n", 1));
+            Assert.Equal("text", Shown("**word** para\n\nNext\n", 1));
+        }
+
+        // Shrink, not refuse. A range that ends at a locked block's
+        // paragraph, as a triple-click on the paragraph above leaves it, or starts just past it,
+        // loses the break between: the command acts on the text, and the block stays alone, its
+        // file bytes kept. A range that holds only that break, or reaches into the block, or a paste
+        // at a caret in its own paragraph is still refused (or, Delete on the break, picks it).
+        // The agent's Edit never leaves one beside text either. Fails if a save writes
+        // "Before ```js", pulls "After para." into the fence, or refuses a triple-click's typing.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_range_that_ends_at_a_locked_block_or_starts_after_it_joins_nothing_onto_its_lines()
+        {
+            var file = "# T\n\nBefore para.\n\n```js\nvar x = 1;\n```\n\nAfter para.\n";
+            Commands.Command delete = Commands.Commands.Delete, type = Commands.Commands.Type("Z"), paste = Commands.Commands.PasteText("Z");
+            void Check(int from, int to, Commands.Command command, string find, string replace)
+            {
+                var seat = Loaded(file);
+                var o = seat.Doc.Open(Doc.Body).Items.FindIndex(item => item.Props.Get(SpecTable.Locked) != null);
+                seat.Select(new Sel(new Pos(Doc.Body, o + from, Bias.Before), new Pos(Doc.Body, o + to, Bias.Before)));
+                seat.Execute(command);
+                var label = "[o" + from + ", o" + to + ") " + (command == delete ? "Delete" : command == type ? "Type" : "PasteText");
+                Assert.True(LockedAlone(seat.Doc), label + " leaves the block beside text");
+                Assert.True((find.Length == 0 ? file : file.Replace(find, replace)) == Layout.Save(file, seat.Doc, Specs), label + " saved:\n" + Layout.Save(file, seat.Doc, Specs));
+                if (find.Length == 0) Assert.True(seat.Status == Commands.Commands.LockedSelection || (seat.Selection.From == o && seat.Selection.To == o + 1), label + " neither says why nor picks the block (K10)");
+            }
+
+            // The triple-click shape, from the paragraph's start to the block's paragraph.
+            Check(-13, 0, type, "Before para.", "Z");
+            Check(-13, 0, paste, "Before para.", "Z");
+            Check(-13, 0, delete, "Before para.\n\n", "");
+            Check(-5, 0, delete, "Before para.", "Before p");
+            Check(-5, 0, type, "Before para.", "Before pZ");
+            Check(-6, 0, paste, "Before para.", "Before Z");
+
+            // The mirror: from just past the block's paragraph into the next one.
+            Check(1, 3, delete, "After para.", "fter para.");
+            Check(1, 3, type, "After para.", "Zfter para.");
+            Check(1, 3, paste, "After para.", "Zfter para.");
+
+            // Still refused, or picked: the break alone, a range into the block, a paste beside it.
+            Check(-1, 0, delete, "", "");
+            Check(-1, 0, type, "", "");
+            Check(-1, 0, paste, "", "");
+            Check(-5, 1, type, "", "");
+            Check(0, 0, paste, "", "");
+            Check(1, 1, paste, "", "");
+
+            // The agent lane: its text is read back as a file is, so a block it quotes verbatim
+            // stands alone in what it reads; an Edit never leaves one beside other text.
+            var pairs = new[] { "para.\n\n```js", "```js", "```\n\nAfter", "```After", "para.\n\n```js", "para. ```js", "```\n\nAfter", "```\nAfter", "para.\n\n```js\nvar x = 1;\n```", "```js\nvar x = 1;\n```" };
+            for (var p = 0; p < pairs.Length; p += 2)
+            {
+                var seat = Loaded(file);
+                var edit = seat.Edit(Markdown.File, new List<FindReplace> { new FindReplace(pairs[p], pairs[p + 1]) });
+                Assert.True(edit.Error != null || (LockedAlone(seat.Doc) && Layout.Save(file, seat.Doc, Specs) != null), "Edit " + pairs[p] + ": " + edit.Error + ", now:\n" + seat.Read(Markdown.File).Text);
+            }
+        }
+
+        // True when every locked block that shows is alone in its paragraph.
+        private static bool LockedAlone(Doc doc)
+        {
+            var flow = doc.Open(Doc.Body);
+            foreach (var start in Editor.Core.Surface.ParaText.Starts(flow, Specs))
+            {
+                for (var i = start + 1; i < Editor.Core.Surface.ParaText.End(flow, start, Specs); i++)
+                {
+                    if (flow.Items[i].Props.Get(SpecTable.Locked) != null && !Specs.IsHidden(flow.Items[i].Props) && Editor.Core.Surface.ParaText.Text(flow, start, Specs) != Editor.Core.Surface.ParaText.Island) return false;
+                }
+            }
+
+            return true;
+        }
+
+        // A paragraph of spaces only, as Enter then a space leaves it, reads as
+        // none in a file. It must not refuse the agent's next Edit (not_kept), nor the save after it.
+        [Theory]
+        [Trait("Priority", "P0")]
+        [InlineData(" ")]
+        [InlineData("   ")]
+        public void A_paragraph_of_spaces_only_does_not_refuse_an_agent_edit(string spaces)
+        {
+            var file = "alpha\n\nbravo\n";
+            var seat = Loaded(file);
+            seat.Select(Sel.Caret(Doc.Body, 6));
+            seat.Execute(Commands.Commands.Enter);
+            seat.Execute(Commands.Commands.Type(spaces));
+            var edit = seat.Edit(Markdown.File, new List<FindReplace> { new FindReplace("bravo", "charlie") });
+            Assert.Null(edit.Error);
+            var saved = Layout.Save(file, seat.Doc, Specs);
+            Assert.NotNull(saved);
+            Assert.Equal("\nalpha\ncharlie", Editor.Core.Surface.Reconcile.Content(Markdown.ReadFile(saved).Items));
+
+            // An outside write merges as the grain does (EditorDocument: the whole file as one Edit).
+            Assert.Null(seat.Edit(Markdown.File, new List<FindReplace> { new FindReplace("", "alpha\n\ndelta\n") }).Error);
+        }
+
+        // The file loaded, the caret at offset at, the commands run, then saved.
+        private static string Entered(string file, int at, params Commands.Command[] commands)
+        {
+            var seat = Loaded(file);
+            seat.Select(Sel.Caret(Doc.Body, at));
+            foreach (var command in commands) seat.Execute(command);
+            return Layout.Save(file, seat.Doc, Specs);
+        }
+
+        private static string Pressed(string file, int from, int to, params Commands.Command[] commands)
+        {
+            var seat = Loaded(file);
+            var o = seat.Doc.Open(Doc.Body).Items.FindIndex(item => item.Props.Get(SpecTable.Locked) != null);
+            seat.Select(new Sel(new Pos(Doc.Body, o + from, Bias.Before), new Pos(Doc.Body, o + to, Bias.Before)));
+            foreach (var command in commands) seat.Execute(command);
+            return Layout.Save(file, seat.Doc, Specs);
+        }
+
+        // Lead ruling "the agent may edit inside raw blocks: it quotes their text verbatim". Fails
+        // if an Edit that quotes a fence's text is refused, or the save rewrites other blocks.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void The_agent_edits_inside_a_fence_by_quoting_its_text()
+        {
+            var text = "Intro\n\n```js\nvar x = 1;\n\ny();\n```\n\nEnd\n";
+            Assert.Equal("Intro\n\n```js\nvar x = 2;\n\ny();\n```\n\nEnd\n", Saved(text, "var x = 1;", "var x = 2;"));
+        }
+
+        // The read-back check: a paragraph added after a list's last item would join that item if its slice kept
+        // the item's single line feed. Fails if the save does not read as the editor's own Markdown.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_save_that_would_read_otherwise_gets_a_blank_line_at_that_spot()
+        {
+            var text = "- a\n- b\n";
+            var seat = Loaded(text);
+            Assert.Null(seat.Edit(Markdown.File, new List<FindReplace> { new FindReplace("- b", "- b\n\nNew") }).Error);
+            var now = Markdown.Write(seat.Doc.Open(Doc.Body), Specs, seat.Doc).Text;
+            var saved = Layout.Save(text, seat.Doc, Specs);
+            Assert.Equal("- a\n- b\n\nNew\n", saved);
+            Assert.Equal(Reconcile.Content(Markdown.ReadFile(now).Items), Reconcile.Content(Markdown.ReadFile(saved).Items));
+        }
+
+        // The read-back check as a law, over random files: blocks of every shape the reader knows or
+        // keeps raw, joined by one to three line feeds, LF or CRLF, then 1 to 3 random block edits
+        // through the file lane. Fails, naming its seed, if a save with no edit is not the file byte
+        // for byte, or if a save after the edits reads otherwise than the editor's own Markdown.
+        // EDITOR_FUZZ_SEEDS=<n> runs seeds 1 to n.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void R2_law_a_save_reads_as_the_editor_s_own_Markdown_and_with_no_edit_is_the_file()
+        {
+            var seeds = FuzzSeeds.Count(FuzzSeeds.Big, 60);
+            var refused = new List<int>();
+            for (var seed = 1; seed <= seeds; seed++)
+            {
+                var random = new System.Random(seed);
+                var file = "";
+                var blocks = 1 + random.Next(6);
+                for (var b = 0; b < blocks; b++) file += (b == 0 ? "" : new[] { "\n", "\n\n", "\n\n", "\n\n\n" }[random.Next(4)]) + Block(random, b);
+                file += new[] { "", "\n", "\n", "\n\n" }[random.Next(4)];
+                if (random.Next(4) == 0) file = file.Replace("\n", "\r\n");
+
+                var seat = Loaded(file);
+                Assert.True(file == Layout.Save(file, seat.Doc, Specs), "seed " + seed + ": no edit, not the file");
+
+                for (var step = 1 + random.Next(3); step > 0; step--)
+                {
+                    var now = seat.Read(Markdown.File).Text;
+                    var starts = Markdown.ReadFile(now).BlockAt;
+                    var k = random.Next(starts.Count);
+                    var end = k + 1 < starts.Count ? starts[k + 1] : now.Length;
+                    var pick = random.Next(3);
+                    var put = pick == 0 ? "" : pick == 1 ? Block(random, 10 + step) + "\n\n" : now.Substring(starts[k], end - starts[k]) + Block(random, 20 + step) + "\n\n";
+                    var text = now.Substring(0, starts[k]) + put + now.Substring(end);
+                    seat.Edit(Markdown.File, new List<FindReplace> { new FindReplace("", text) });
+                }
+
+                var saved = Layout.Save(file, seat.Doc, Specs);
+                if (saved == null) refused.Add(seed);
+                if (saved == null) continue;
+                var written = Markdown.Write(seat.Doc.Open(Doc.Body), Specs, seat.Doc).Text;
+                Assert.True(Key(Markdown.ReadFile(written)) == Key(Markdown.ReadFile(saved)), "seed " + seed + ": the save reads otherwise\n" + saved);
+            }
+
+            Assert.True(refused.Count == 0, "refused: " + string.Join(",", refused));
+        }
+
+        // A random block of the law's files; n keeps its words apart from other blocks'.
+        private static string Block(System.Random random, int n)
+        {
+            var word = "w" + n + "x" + random.Next(100);
+            switch (random.Next(11))
+            {
+                case 0: return "# Head " + word;
+                case 1: return "Para " + word + "\nwrapped on" + (random.Next(2) == 0 ? "  " : "") + "\nthree lines";
+                case 2: return "One line " + word;
+                case 3: return "- a " + word + (random.Next(2) == 0 ? "\n- b" : "\n\n- b");
+                case 4: return "* star " + word;
+                case 5: return "1. one " + word + "\n2. two";
+                case 6: return "> quote " + word;
+                case 7: return "```\ncode " + word + "\n\nmore\n```";
+                case 8: return "Some *it* " + word;
+                case 9: return "| a | b |\n| --- | --- |\n| " + word + " | 2 |";
+                default: return "---\nfront: " + word + "\n---";
+            }
+        }
+
+        // What a read reads as, item for item: kinds, text, object types, sources and props.
+        private static string Key(Parsed read)
+        {
+            var key = "";
+            foreach (var item in read.Items)
+            {
+                key += "|" + item.Kind + ":" + item.Text + ":" + item.Type;
+                for (var p = 0; p < item.Props.Count; p++) key += ";" + item.Props.KeyAt(p) + "=" + item.Props.ValueAt(p);
+            }
+
+            return key;
+        }
+
+        private static string Saved(string text, string find, string replace)
+        {
+            var seat = Loaded(text);
+            if (find != null) Assert.Null(seat.Edit(Markdown.File, new List<FindReplace> { new FindReplace(find, replace) }).Error);
+            return Layout.Save(text, seat.Doc, Specs);
+        }
+
+        // Block b (from 1) of the text: "raw:" and its source, or "text".
+        private static string Shown(string text, int b)
+        {
+            var read = Markdown.ReadFile(text);
+            if (!IsRaw(read, b)) return "text";
+            var n = 0;
+            for (var i = 0; i < read.Items.Count; i++) if (read.Items[i].Kind == ItemKind.Break && ++n == b) return "raw:" + read.Items[i + 1].Text;
+            return null;
+        }
+
+        private static bool IsRaw(Parsed read, int b)
+        {
+            var n = 0;
+            for (var i = 0; i + 1 < read.Items.Count; i++)
+            {
+                if (read.Items[i].Kind == ItemKind.Break && ++n == b) return read.Items[i + 1].Type == Markdown.Raw && read.Items[i + 1].Props.Get(SpecTable.Locked) != null;
+            }
+
+            return false;
+        }
+
+        // Word-style cells (PR #229): a pipe table's cells hold inline Markdown, and a table whose
+        // cells hold several paragraphs or a shaped one is an HTML table whose cells hold Markdown
+        // blocks. A file of both loads into cells with their looks, saves byte for byte, and an
+        // Edit inside a cell changes that cell's flow and the table block's lines only.
+        // Fails if a pipe cell is read as plain text, if the HTML table is not read as a table, if
+        // its cells lose a paragraph, a heading, a list or bold, or if a save rewrites either table.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void Rich_cells_load_from_a_pipe_table_and_an_HTML_table_save_byte_identical_and_take_an_Edit()
+        {
+            var text = "# Plan\n\n| Task | **Owner** |\n| --- | --- |\n| [Write](https://x.example) | Ana<br>Ben |\n\n"
+                + "<table>\n<tr>\n<td>\n\n## Step\n\n- one\n- two\n\n</td>\n<td></td>\n</tr>\n<tr>\n<td>\n\nplain\n\n</td>\n<td>\n\nfirst\n\nsecond **bold**\n\n</td>\n</tr>\n</table>\n\nEnd\n";
+            var seat = Loaded(text);
+            Assert.Equal(text, Layout.Save(text, seat.Doc, Specs));
+
+            var tables = new List<string>();
+            foreach (var item in seat.Doc.Open(Doc.Body).Items) if (item.Type == TableGrid.Type) tables.Add(Doc.Body + "/" + item.Id);
+            Assert.Equal(2, tables.Count);
+            var pipe = TableGrid.Of(seat.Doc, tables[0], Specs);
+            var owner = seat.Doc.Open(TableGrid.Cell(tables[0], pipe.Rows[0], pipe.Cols[1]));
+            Assert.Equal(SpecTable.On, owner.Items[1].Props.Get(SpecTable.Bold));
+            Assert.Equal("https://x.example", seat.Doc.Open(TableGrid.Cell(tables[0], pipe.Rows[1], pipe.Cols[0])).Items[1].Props.Get(SpecTable.Link));
+            Assert.Equal("Ana" + ParaText.Line + "Ben", pipe.Text(1, 1));
+
+            var html = TableGrid.Of(seat.Doc, tables[1], Specs);
+            Assert.Equal("2x2", html.Rows.Count + "x" + html.Cols.Count);
+            var step = seat.Doc.Open(TableGrid.Cell(tables[1], html.Rows[0], html.Cols[0]));
+            var starts = ParaText.Starts(step, Specs);
+            Assert.Equal(3, starts.Count);
+            Assert.Equal("2", step.Items[starts[0]].Props.Get(SpecTable.Heading));
+            Assert.Equal("bullet", step.Items[starts[2]].Props.Get(SpecTable.List));
+            Assert.Equal("", html.Text(0, 1));
+            Assert.Equal("first" + ParaText.Line + "second bold", html.Text(1, 1));
+
+            var edit = seat.Edit(Markdown.File, new List<FindReplace> { new FindReplace("plain", "**plain**") });
+            Assert.Null(edit.Error);
+            var cell = seat.Doc.Open(TableGrid.Cell(tables[1], html.Rows[1], html.Cols[0]));
+            Assert.Equal(SpecTable.On, cell.Items[1].Props.Get(SpecTable.Bold));
+            // The edited table is one changed block: it takes the editor's form (a blank line between
+            // list items); the blocks around it keep their bytes.
+            Assert.Equal(text.Replace("\nplain\n", "\n**plain**\n").Replace("- one\n- two", "- one\n\n- two"), Layout.Save(text, seat.Doc, Specs));
+        }
+
+        private static Session Loaded(string text)
+        {
+            var seat = new Session("D", "user-D", new Doc(), 0, Specs);
+            var load = seat.Edit(Markdown.File, new List<FindReplace> { new FindReplace("", text) });
+            Assert.Null(load.Error);
+            return seat;
+        }
+
+        private static string Golden(string name)
+        {
+            return File.ReadAllText(Path.Combine(System.AppContext.BaseDirectory, "Goldens", "md", name));
+        }
+
+        private static bool IsWord(string token)
+        {
+            foreach (var c in token) if (!char.IsLetter(c)) return false;
+            return true;
+        }
+
+        private static int Count(string text, string token)
+        {
+            var n = 0;
+            for (var at = text.IndexOf(token, System.StringComparison.Ordinal); at >= 0; at = text.IndexOf(token, at + 1, System.StringComparison.Ordinal)) n++;
+            return n;
+        }
+    }
+}

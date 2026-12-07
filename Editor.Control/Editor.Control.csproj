@@ -1,0 +1,13 @@
+<Project Sdk="Mcqdb.NScript.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <RootNamespace>Editor.Control</RootNamespace>
+    <AssemblyName>Editor.Control</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Editor.Core\Editor.Core.csproj" />
+  </ItemGroup>
+
+</Project>

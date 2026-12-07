@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The .NET project `dotnet test` loads for Editor.UnitTests. The SunlightTestAdapter finds the
+    [TestFixture]/[Test] members in the test DLL, runs its JavaScript bundle in headless
+    Chromium, and reports each test. Same wiring as AgentWorkBench.Client.UnitTests.Runner,
+    without a log endpoint: nothing in this bundle logs.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <RootNamespace>Editor.UnitTests.Runner</RootNamespace>
+    <AssemblyName>Editor.UnitTests.Runner</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RunSettingsFilePath>$(MSBuildThisFileDirectory)editor.runsettings</RunSettingsFilePath>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <!-- Standard .NET, not Cs2Jsc: clear the NScript properties src/Client/Directory.Build.props sets. -->
+    <CscToolPath></CscToolPath>
+    <CscToolExe></CscToolExe>
+    <NScriptExe></NScriptExe>
+    <UseArtifactsOutput>false</UseArtifactsOutput>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="Mcqdb.NScript.SunlightTestAdapter" Version="$(NScriptPackagesVersion)" />
+    <!-- Beside the test DLL, so the adapter can resolve [TestFixture] and [Test] at discovery. -->
+    <PackageReference Include="Mcqdb.NScript.SunlightUnit" Version="$(NScriptPackagesVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Build order only: the netstandard2.1 NScript DLL is never linked into this net9.0 project. -->
+    <ProjectReference Include="..\Editor.UnitTests\Editor.UnitTests.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+      <SkipGetTargetFrameworkProperties>true</SkipGetTargetFrameworkProperties>
+    </ProjectReference>
+  </ItemGroup>
+
+  <!-- The adapter looks for the test DLL, and the .js bundle beside it, in this project's output. -->
+  <Target Name="CopyNScriptTestArtifacts" AfterTargets="Build">
+    <ItemGroup>
+      <_NScriptTestArtifacts Include="..\Editor.UnitTests\bin\$(Configuration)\netstandard2.1\Editor.UnitTests.dll" />
+      <_NScriptTestArtifacts Include="..\Editor.UnitTests\bin\$(Configuration)\netstandard2.1\Editor.UnitTests.js" />
+      <_NScriptTestArtifacts Include="..\Editor.UnitTests\bin\$(Configuration)\netstandard2.1\Editor.UnitTests.ashx" />
+      <_NScriptTestArtifacts Include="..\Editor.UnitTests\bin\$(Configuration)\netstandard2.1\Editor.UnitTests.map" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_NScriptTestArtifacts)"
+          DestinationFolder="$(OutputPath)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('%(_NScriptTestArtifacts.FullPath)')" />
+  </Target>
+
+</Project>
