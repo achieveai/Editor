@@ -33,7 +33,7 @@ namespace Editor.Demo
             for (var i = 0; i < batch.Ops.Length; i++) ops += (i == 0 ? "" : "; ") + batch.Ops[i].Describe();
 
             var late = batch.BaseVersion + 1 == version ? "" : MadeCurrent;
-            this.Add(batch.Seat, "commit", batch.Id + " | " + batch.BaseVersion.ToString() + "→" + version.ToString() + late + " | " + ops);
+            this.Add(batch.Seat, "commit", batch.Id + " | " + batch.BaseVersion + "→" + version + late + " | " + ops);
         }
 
         public void Add(string seat, string kind, string what)

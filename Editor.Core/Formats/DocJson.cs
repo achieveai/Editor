@@ -10,8 +10,7 @@ namespace Editor.Core.Formats
     /// <summary>
     /// Reads a document back from exactly the JSON <see cref="DocDump.Write"/> writes: its keys in
     /// its order, JSON whitespace between tokens, any JSON string escape, and the number 1 of a
-    /// break. Anything else throws, so the caller gets a whole document or nothing. It throws a
-    /// plain Exception: only that one keeps its message in the browser (achieveai/NScript#167).
+    /// break. Anything else throws a FormatException, so the caller gets a whole document or nothing.
     /// <see cref="ReadBatch"/> reads a batch <see cref="DocDump.WriteBatch"/> wrote, as exactly.
     /// </summary>
     public sealed class DocJson
@@ -49,14 +48,14 @@ namespace Editor.Core.Formats
             json.Take("]");
             json.Take("}");
             if (json.Here() < text.Length) throw json.Fail("the end", json.at);
-            if (!Has(doc, Doc.Body)) throw new Exception("Not a document dump: it has no flow " + Doc.Body + ".");
+            if (!Has(doc, Doc.Body)) throw new FormatException("Not a document dump: it has no flow " + Doc.Body + ".");
             Check(doc);
             return doc;
         }
 
         /// <summary>
         /// Reads a batch back from exactly the JSON <see cref="DocDump.WriteBatch"/> writes. Anything
-        /// else throws a plain Exception, so a host refuses it whole.
+        /// else throws a FormatException, so a host refuses it whole.
         /// </summary>
         public static Batch ReadBatch(string text)
         {
@@ -319,10 +318,10 @@ namespace Editor.Core.Formats
                     var item = flow.Items[i];
                     var alt = item.Props.Get("alt");
                     var link = item.Props.Get(SpecTable.Link);
-                    if (alt != null && Surface.ParaText.Alt(alt) != alt) throw new Exception("Not a document dump: flow " + flow.Path + " holds an alt that is empty or not in the readers' form.");
-                    if (link != null && (link.IndexOf('\t') >= 0 || link.IndexOf('\n') >= 0 || link.IndexOf('\r') >= 0)) throw new Exception("Not a document dump: flow " + flow.Path + " holds a link with a tab or a line break.");
+                    if (alt != null && Surface.ParaText.Alt(alt) != alt) throw new FormatException("Not a document dump: flow " + flow.Path + " holds an alt that is empty or not in the readers' form.");
+                    if (link != null && (link.IndexOf('\t') >= 0 || link.IndexOf('\n') >= 0 || link.IndexOf('\r') >= 0)) throw new FormatException("Not a document dump: flow " + flow.Path + " holds a link with a tab or a line break.");
                     if (item.Kind != ItemKind.Object) continue;
-                    if (ids.Contains(item.Id)) throw new Exception("Not a document dump: object " + item.Id + " is in it twice.");
+                    if (ids.Contains(item.Id)) throw new FormatException("Not a document dump: object " + item.Id + " is in it twice.");
                     ids.Add(item.Id);
                     if (item.Type == Markdown.Note || item.Type == Markdown.Equation || item.Type == Markdown.Smiles) sourced.Add(flow.Path + "/" + item.Id);
                     if (item.Type == Markdown.Note || item.Props.Get(SpecTable.Locked) != null) asWritten.Add(flow.Path + "/" + item.Id);
@@ -332,12 +331,12 @@ namespace Editor.Core.Formats
             for (var f = 0; f < doc.Flows.Count; f++)
             {
                 var flow = doc.Flows[f];
-                if (sourced.Contains(flow.Path) && flow.Items[0].Kind != ItemKind.Break) throw new Exception("Not a document dump: flow " + flow.Path + " does not start with a break, so its source would lose its first item.");
+                if (sourced.Contains(flow.Path) && flow.Items[0].Kind != ItemKind.Break) throw new FormatException("Not a document dump: flow " + flow.Path + " does not start with a break, so its source would lose its first item.");
                 if (asWritten.Contains(flow.Path)) continue;
                 for (var i = 0; i < flow.Items.Count; i++)
                 {
                     var text = flow.Items[i].Kind == ItemKind.Char ? flow.Items[i].Text : "";
-                    if (text.Length > 0 && (text[0] < ' ' || text[0] == '\u00A0')) throw new Exception("Not a document dump: flow " + flow.Path + " holds a control character or a no-break space in its text.");
+                    if (text.Length > 0 && (text[0] < ' ' || text[0] == '\u00A0')) throw new FormatException("Not a document dump: flow " + flow.Path + " holds a control character or a no-break space in its text.");
                 }
             }
         }
@@ -457,10 +456,10 @@ namespace Editor.Core.Formats
             return this.at;
         }
 
-        private Exception Fail(string expected, int at)
+        private FormatException Fail(string expected, int at)
         {
             var found = at < this.text.Length ? "" : ", found the end";
-            return new Exception("Not a document dump: expected " + expected + " at character " + (at + 1).ToString() + found + ".");
+            return new FormatException("Not a document dump: expected " + expected + " at character " + (at + 1) + found + ".");
         }
     }
 }

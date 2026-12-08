@@ -154,7 +154,7 @@ namespace Editor.Core.NetTests
                 return seen.Length < 3;
             };
 
-            Assert.Throws<NotSupportedException>(() => authority.Submit(new Batch("B#1", "B", "user-B", 0,
+            Assert.Throws<InvalidOperationException>(() => authority.Submit(new Batch("B#1", "B", "user-B", 0,
                 new Op[] { new InsertOp(Doc.Body, 1, Item.Chars("xyz", Props.Empty)) }, caret, caret, Origins.Typed)));
             Assert.Equal("xyz", seen);
             Assert.Equal(empty, DocDump.Write(authority.Doc));

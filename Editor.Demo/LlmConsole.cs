@@ -38,10 +38,9 @@ namespace Editor.Demo
         private readonly Element readLosses;
         private readonly Element undoDepth;
 
-        // The textareas of the pairs. Lists of Element: a list of the DOM type TextAreaElement
-        // names it at run time, where no such constructor exists.
-        private readonly List<Element> finds = new List<Element>();
-        private readonly List<Element> replaces = new List<Element>();
+        // The textareas of the pairs.
+        private readonly List<TextAreaElement> finds = new List<TextAreaElement>();
+        private readonly List<TextAreaElement> replaces = new List<TextAreaElement>();
         private readonly Element editResult;
         private readonly Element editError;
         private readonly Element editPair;
@@ -160,7 +159,7 @@ namespace Editor.Demo
             this.readChanged.TextContent = changed;
             this.readLosses.TextContent = losses;
             Log.Info("Editor read", new[] { "seat", session.Seat, "format", format, "version", session.Version.ToString(), "blocks", blocks.ToString(), "changed", changed, "losses", result.Losses.Count.ToString() });
-            this.page.Add(session.Seat, "read", "v" + session.Version.ToString() + ", " + blocks.ToString() + " block(s), changed " + (changed.Length == 0 ? "none" : changed) + (losses.Length == 0 ? "" : ", not shown: " + losses));
+            this.page.Add(session.Seat, "read", "v" + session.Version + ", " + blocks + " block(s), changed " + (changed.Length == 0 ? "none" : changed) + (losses.Length == 0 ? "" : ", not shown: " + losses));
         }
 
         /// <summary>
@@ -173,8 +172,8 @@ namespace Editor.Demo
             var lines = new List<int>();
             for (var p = 0; p < this.finds.Count; p++)
             {
-                var find = ((TextAreaElement)this.finds[p]).Value;
-                var replace = ((TextAreaElement)this.replaces[p]).Value;
+                var find = this.finds[p].Value;
+                var replace = this.replaces[p].Value;
                 if (find.Length == 0 && replace.Length == 0) continue;
                 pairs.Add(new FindReplace(find, replace));
                 lines.Add(p + 1);
@@ -195,7 +194,7 @@ namespace Editor.Demo
             var blocks = Each(result.Blocks);
             var changed = Numbers(result.Changed);
             var unseen = Unseen(result, format);
-            var madeOn = ok && changed.Length > 0 ? "made on v" + this.readAt.ToString() + ", current at v" + now.ToString() + " over " + holding.ToString() + " held ops" : "";
+            var madeOn = ok && changed.Length > 0 ? "made on v" + this.readAt + ", current at v" + now + " over " + holding + " held ops" : "";
             this.ShowEdit(ok ? "" : result.Error, pair, result.Nearest, blocks, changed, unseen, madeOn);
 
             var said = (ok ? (changed.Length == 0 ? "no change" : "changed " + changed) : result.Error + ", pair " + pair + (blocks.Length == 0 ? "" : ", blocks " + blocks))
@@ -233,7 +232,7 @@ namespace Editor.Demo
             this.version.TextContent = session.Version.ToString();
             this.inFlight.TextContent = session.InFlight == null ? "none" : session.InFlight;
             this.waiting.TextContent = session.Waiting.ToString();
-            this.queue.TextContent = "up " + link.Up.Count.ToString() + ", down " + link.Down.Count.ToString();
+            this.queue.TextContent = "up " + link.Up.Count + ", down " + link.Down.Count;
             this.held.TextContent = session.Held.ToString();
             this.undoDepth.TextContent = session.UndoDepth.ToString();
             this.dump.TextContent = text;
@@ -262,12 +261,12 @@ namespace Editor.Demo
         // The find and replace boxes of pair n, the nth line of the form.
         private void Pair(Element form, int n)
         {
-            var find = Html.Add(form, "textarea", "find-" + n.ToString() + "-" + Seat, null);
+            var find = Html.Add(form, "textarea", "find-" + n + "-" + Seat, null);
             find.SetAttribute("placeholder", n == 1 ? "find (empty: the whole text)" : "then find, in the text pair 1 left");
-            var replace = Html.Add(form, "textarea", "replace-" + n.ToString() + "-" + Seat, null);
+            var replace = Html.Add(form, "textarea", "replace-" + n + "-" + Seat, null);
             replace.SetAttribute("placeholder", "replace with");
-            this.finds.Add(find);
-            this.replaces.Add(replace);
+            this.finds.Add((TextAreaElement)find);
+            this.replaces.Add((TextAreaElement)replace);
         }
 
         // The unseen blocks of an Edit, then the looks of the held ops the format does not show:
@@ -297,7 +296,7 @@ namespace Editor.Demo
             {
                 var last = i;
                 while (last + 1 < blocks.Count && blocks[last + 1] == blocks[last] + 1) last++;
-                text += (text.Length == 0 ? "" : ", ") + blocks[i].ToString() + (last > i ? "-" + blocks[last].ToString() : "");
+                text += (text.Length == 0 ? "" : ", ") + blocks[i].ToString() + (last > i ? "-" + blocks[last] : "");
                 i = last;
             }
 

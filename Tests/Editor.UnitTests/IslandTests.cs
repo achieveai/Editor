@@ -176,7 +176,7 @@ namespace Editor.UnitTests
             assert.IsFalse(TestDom.Arrow(host, "ArrowRight", island.ParentNode, 0), "ArrowRight is the browser's");
             assert.Equal(seat.Selection.From.ToString(), "7", "the first press reads as before the image");
             assert.IsFalse(TestDom.Arrow(host, "ArrowRight", island.FirstChild, 1), "the second too");
-            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), "8..8", "the caret reads as after the image");
+            assert.Equal(seat.Selection.From + ".." + seat.Selection.To, "8..8", "the caret reads as after the image");
             assert.IsTrue(selection.AnchorNode == island.ParentNode && selection.AnchorOffset == 1, "the browser's caret is after the island in its paragraph, where a key types");
 
             assert.IsTrue(TestDom.Fire(host, "beforeinput", "insertText", "x"), "a letter beside the image alone in its paragraph is the editor's (Commands.Type)");
@@ -185,7 +185,7 @@ namespace Editor.UnitTests
             for (var i = 0; i < items.Count; i++) if (items[i].Kind == ItemKind.Object) image = i;
             var after = "";
             for (var i = image + 1; i < items.Count; i++) if (!seat.Specs.IsHidden(items[i].Props)) after += items[i].Kind == ItemKind.Char ? items[i].Text : "|";
-            assert.Equal(image.ToString() + " " + after, "7 |x", "the letter comes after the image, in a paragraph of its own");
+            assert.Equal(image + " " + after, "7 |x", "the letter comes after the image, in a paragraph of its own");
 
             control.Unmount();
             host.ParentNode.RemoveChild(host);
@@ -230,7 +230,7 @@ namespace Editor.UnitTests
             assert.IsTrue(document.QuerySelector("[data-test=island-editor]") != null, "the popover is open again, the caret still in the cell");
             var cell = surface.QuerySelector("[data-test=cell]");
             assert.IsTrue(TestDom.Key(cell.FirstChild.As<Element>(), "Escape", false), "Esc in the cell is stopped");
-            assert.Equal(seat.Selection.Path + " " + seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), Doc.Body + " " + table.ToString() + ".." + (table + 1).ToString(), "it picks the table; the caret does not go after the note");
+            assert.Equal(seat.Selection.Path + " " + seat.Selection.From + ".." + seat.Selection.To, Doc.Body + " " + table + ".." + (table + 1), "it picks the table; the caret does not go after the note");
             assert.IsTrue(document.QuerySelector("[data-test=island-editor]") == null, "and the popover closes");
             assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
 
@@ -354,7 +354,7 @@ namespace Editor.UnitTests
             // The popover sits as far under the NUL note as it sat under the U+FFFD one.
             var under = DomShims.Rect(Window.Instance.Document.QuerySelector("[data-test=island-editor]")).Top - DomShims.Rect(second).Bottom;
             var apart = DomShims.Rect(second).Bottom - DomShims.Rect(first).Bottom;
-            assert.IsTrue(apart > 5 && under >= gap - 1 && under <= gap + 1, "the popover sits under the NUL note, not under its neighbour (" + under.ToString() + " under it, " + gap.ToString() + " under the first; notes " + apart.ToString() + " apart)");
+            assert.IsTrue(apart > 5 && under >= gap - 1 && under <= gap + 1, "the popover sits under the NUL note, not under its neighbour (" + under + " under it, " + gap + " under the first; notes " + apart + " apart)");
             assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
 
             stage.Clear();
@@ -387,13 +387,13 @@ namespace Editor.UnitTests
             TestDom.Caret(surface.FirstChild.FirstChild.FirstChild, 5);
 
             assert.IsFalse(TestDom.Arrow(surface, "ArrowRight", island.ParentNode, 0), "ArrowRight at the end of Hello is the browser's");
-            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), "7..7", "the first press reads as before the table");
+            assert.Equal(seat.Selection.From + ".." + seat.Selection.To, "7..7", "the first press reads as before the table");
             assert.IsTrue(TestDom.Arrow(surface, "ArrowRight", first, 0), "the second, right before the table, is the editor's");
-            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), "8..8", "the caret reads as after the table");
+            assert.Equal(seat.Selection.From + ".." + seat.Selection.To, "8..8", "the caret reads as after the table");
             assert.IsTrue(selection.FocusNode == island.ParentNode && selection.FocusOffset == 1, "and the browser's caret is after the island, in no cell");
 
             assert.IsTrue(TestDom.Arrow(surface, "ArrowLeft", last, 0), "ArrowLeft right after the table is the editor's too");
-            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), "7..7", "and steps back over it");
+            assert.Equal(seat.Selection.From + ".." + seat.Selection.To, "7..7", "and steps back over it");
             assert.IsTrue(selection.FocusNode == island.ParentNode && selection.FocusOffset == 0, "the browser's caret is before the island");
             assert.IsTrue(TestDom.Arrow(surface, "ArrowRight", first, 0), "ArrowRight steps over it again");
 
@@ -489,6 +489,17 @@ namespace Editor.UnitTests
                 assert.Equal(box.Value, typed[k], "the box keeps what was typed");
             }
 
+            // The width's top bound, compared as text in Core (SpecTable.SafeWidth): 2000 is taken, 2001 is not.
+            var width = (InputElement)Window.Instance.Document.QuerySelector("[data-test=island-prop-width]");
+            width.Focus();
+            width.Value = "2000";
+            TestDom.Fire(width, "change", "insertText", "x");
+            assert.Equal(seat.Doc.Open(Doc.Body).Items[6].Props.Get("width"), "2000", "a width of 2000 is stored");
+            width.Value = "2001";
+            TestDom.Fire(width, "change", "insertText", "x");
+            assert.Equal(seat.Status, Commands.ImageWidth, "2001 is refused with its status");
+            assert.Equal(seat.Doc.Open(Doc.Body).Items[6].Props.Get("width"), "2000", "and 2000 stays stored");
+
             control.Unmount();
             host.ParentNode.RemoveChild(host);
         }
@@ -508,11 +519,11 @@ namespace Editor.UnitTests
                 {
                     var index = 0;
                     for (var before = node.PreviousSibling; before != null; before = before.PreviousSibling) index++;
-                    point = index.ToString() + "/" + point;
+                    point = index + "/" + point;
                 }
 
                 view.ReadSelection();
-                trips += k.ToString() + ">" + point + ">" + seat.Selection.From.ToString() + "; ";
+                trips += k + ">" + point + ">" + seat.Selection.From + "; ";
             }
 
             return trips;

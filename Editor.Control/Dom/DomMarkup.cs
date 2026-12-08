@@ -10,7 +10,6 @@ namespace Editor.Control.Dom
     /// </summary>
     public sealed class DomMarkup : IMarkupNode
     {
-        // One DOM node per wrapper, never a list of DOM nodes (NScript #165).
         private readonly Node node;
 
         private DomMarkup(Node node)

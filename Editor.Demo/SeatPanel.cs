@@ -125,7 +125,7 @@ namespace Editor.Demo
             this.link.TextContent = link.Offline ? "offline" : "online";
             this.inFlight.TextContent = session.InFlight == null ? "none" : session.InFlight;
             this.waiting.TextContent = session.Waiting.ToString();
-            this.queue.TextContent = "up " + link.Up.Count.ToString() + ", down " + link.Down.Count.ToString();
+            this.queue.TextContent = "up " + link.Up.Count + ", down " + link.Down.Count;
             this.heldOps.TextContent = session.Held.ToString();
             this.dump.TextContent = text;
             this.ShowCaret(session);
@@ -173,7 +173,7 @@ namespace Editor.Demo
             var flow = session.Doc.Open(pos.Path);
             var starts = ParaText.Starts(flow, session.Specs);
             var index = ParaText.IndexAt(starts, pos.Offset);
-            return pos.Path + "@" + pos.Offset.ToString() + " p" + index.ToString() + "+" + ParaText.ToVisible(flow, starts[index], pos.Offset, session.Specs).ToString();
+            return pos.Path + "@" + pos.Offset + " p" + index + "+" + ParaText.ToVisible(flow, starts[index], pos.Offset, session.Specs);
         }
     }
 }

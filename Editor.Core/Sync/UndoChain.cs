@@ -15,8 +15,8 @@ namespace Editor.Core.Sync
     /// </remarks>
     public sealed class UndoChain
     {
-        // The version of a batch not yet acked: later than any (int.MaxValue; NScript has no MaxValue).
-        private const int Unacked = 2147483647;
+        // The version of a batch not yet acked: later than any.
+        private const int Unacked = int.MaxValue;
 
         private readonly List<Step> undo = new List<Step>();
         private readonly List<Step> redo = new List<Step>();

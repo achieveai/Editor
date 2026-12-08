@@ -26,7 +26,7 @@ namespace Editor.UnitTests
                 }
             }
 
-            assert.IsTrue(true, HtmlLaw.Seeds.ToString() + " seeds read back through DOMParser");
+            assert.IsTrue(true, HtmlLaw.Seeds + " seeds read back through DOMParser");
         }
 
         // G1 (Tests/Shared/Goldens.cs), the case Editor.Core.NetTests checks through AngleSharp, here

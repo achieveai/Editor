@@ -32,7 +32,7 @@ namespace Editor.Core.Formats
         public static string WriteBatch(Batch batch)
         {
             var text = "{\"id\":" + Quote(batch.Id) + ",\"seat\":" + Quote(batch.Seat) + ",\"user\":" + Quote(batch.User)
-                + ",\"base\":" + batch.BaseVersion.ToString() + ",\"origin\":" + Quote(batch.Origin)
+                + ",\"base\":" + batch.BaseVersion + ",\"origin\":" + Quote(batch.Origin)
                 + ",\"before\":" + WriteSel(batch.SelBefore) + ",\"after\":" + WriteSel(batch.SelAfter) + ",\"ops\":[";
             for (var i = 0; i < batch.Ops.Length; i++) text += (i == 0 ? "" : ",") + WriteOp(batch.Ops[i]);
             return text + "]}";
@@ -54,7 +54,7 @@ namespace Editor.Core.Formats
 
         private static string WritePos(Pos pos)
         {
-            return "{\"path\":" + Quote(pos.Path) + ",\"offset\":" + pos.Offset.ToString() + ",\"bias\":" + (pos.Bias == Bias.After ? "1" : "0") + "}";
+            return "{\"path\":" + Quote(pos.Path) + ",\"offset\":" + pos.Offset + ",\"bias\":" + (pos.Bias == Bias.After ? "1" : "0") + "}";
         }
 
         // One op: {"insert":path,"at":n,"items":[runs]}, {"set":path,"from":n,"to":n,"key":k,"value":v or null,
@@ -65,7 +65,7 @@ namespace Editor.Core.Formats
             if (insert != null)
             {
                 var items = new List<Item>(insert.Items);
-                return "{\"insert\":" + Quote(op.Path) + ",\"at\":" + insert.At.ToString() + ",\"items\":[" + WriteRuns(items, true, "", ",") + "]}";
+                return "{\"insert\":" + Quote(op.Path) + ",\"at\":" + insert.At + ",\"items\":[" + WriteRuns(items, true, "", ",") + "]}";
             }
 
             var set = op as SetOp;
@@ -79,14 +79,14 @@ namespace Editor.Core.Formats
                     objects += "]";
                 }
 
-                return "{\"set\":" + Quote(op.Path) + ",\"from\":" + set.From.ToString() + ",\"to\":" + set.To.ToString()
+                return "{\"set\":" + Quote(op.Path) + ",\"from\":" + set.From + ",\"to\":" + set.To
                     + ",\"key\":" + Quote(set.Key) + ",\"value\":" + Quote(set.Value) + ",\"yields\":" + (set.Yields ? "1" : "0")
                     + ",\"objects\":" + objects + "}";
             }
 
             var move = op as MoveOp;
             if (move == null) throw new NotSupportedException("A batch cannot carry an op of kind " + op.Kind + ".");
-            return "{\"move\":" + Quote(op.Path) + ",\"start\":" + move.Start.ToString() + ",\"end\":" + move.End.ToString() + ",\"target\":" + move.Target.ToString() + "}";
+            return "{\"move\":" + Quote(op.Path) + ",\"start\":" + move.Start + ",\"end\":" + move.End + ",\"target\":" + move.Target + "}";
         }
 
         private static List<Flow> ByPath(Doc doc)
@@ -96,7 +96,7 @@ namespace Editor.Core.Formats
             {
                 // From the end: flows are mostly added in path order, so this is one step each.
                 var at = sorted.Count;
-                while (at > 0 && Ordinal.Compare(sorted[at - 1].Path, doc.Flows[i].Path) > 0) at--;
+                while (at > 0 && string.CompareOrdinal(sorted[at - 1].Path, doc.Flows[i].Path) > 0) at--;
                 sorted.Insert(at, doc.Flows[i]);
             }
 

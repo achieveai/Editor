@@ -146,7 +146,7 @@ namespace Editor.UnitTests
             assert.Equal(seat.UndoDepth, depth + 1, "the row is one undo step");
 
             assert.IsTrue(TestDom.Key(Caret(), "Escape", false), "Esc is stopped");
-            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), "7..8", "and picks the table");
+            assert.Equal(seat.Selection.From + ".." + seat.Selection.To, "7..8", "and picks the table");
             assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
 
             stage.Clear();
@@ -222,12 +222,12 @@ namespace Editor.UnitTests
             {
                 TestDom.Click(Tool(surface, "[data-test=table-add-col][data-at=\"1\"]"));
                 var grid = TableGrid.Of(seat.Doc, "b/A.1", seat.Specs);
-                assert.Equal(grid.Cols.Count.ToString() + " " + grid.Cols[0] + " " + grid.Cols[2], "3 A.4 A.5", "the + between the columns inserts one between them");
+                assert.Equal(grid.Cols.Count + " " + grid.Cols[0] + " " + grid.Cols[2], "3 A.4 A.5", "the + between the columns inserts one between them");
                 var added = grid.Cols[1];
                 TestDom.Click(Tool(surface, "[data-test=table-add-col][data-at=\"0\"]"));
                 TestDom.Click(Tool(surface, "[data-test=table-add-row][data-at=\"2\"]"));
                 grid = TableGrid.Of(seat.Doc, "b/A.1", seat.Specs);
-                assert.Equal(grid.Cols[1] + " " + grid.Cols.Count.ToString() + " " + grid.Rows[1] + " " + grid.Rows.Count.ToString(), "A.4 4 A.3 3", "the edge + buttons prepend a column and append a row");
+                assert.Equal(grid.Cols[1] + " " + grid.Cols.Count + " " + grid.Rows[1] + " " + grid.Rows.Count, "A.4 4 A.3 3", "the edge + buttons prepend a column and append a row");
 
                 // A drag the browser takes over (pointercancel, as a pan does) sets no size.
                 var handle = Tool(surface, "[data-test=table-col-resize][data-col=\"" + added + "\"]");
@@ -250,7 +250,7 @@ namespace Editor.UnitTests
                 // From border to border, as the tools measure it: the handles sit on the borders.
                 var right = DomShims.Rect(Tool(surface, "[data-test=table-col-resize][data-col=\"" + added + "\"]")).Left;
                 var left = DomShims.Rect(Tool(surface, "[data-test=table-col-resize][data-col=\"A.4\"]")).Left;
-                assert.IsTrue(Math.Abs(right - left - px) <= 3, "and the column is drawn that wide: " + left.ToString() + " to " + right.ToString());
+                assert.IsTrue(Math.Abs(right - left - px) <= 3, "and the column is drawn that wide: " + left + " to " + right);
 
                 TestDom.Mouse(Tool(surface, "[data-test=table-col-resize][data-col=\"" + added + "\"]"), "dblclick");
                 assert.IsTrue(TableGrid.Of(seat.Doc, "b/A.1", seat.Specs).ColSizes[2] == null, "a double-click makes it auto again");
@@ -314,12 +314,12 @@ namespace Editor.UnitTests
             assert.Equal(Focused(), "table-row-menu A.3", "the focus is on the bar now in the deleted one's place");
 
             assert.Equal(TestDom.KeyHeard(Window.Instance.Document.ActiveElement, "Escape", false), "stopped|kept", "Esc in the tools is stopped and never reaches the page (the file preview closes its tab on Esc)");
-            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), "7..8", "its cell gone, the table is picked");
+            assert.Equal(seat.Selection.From + ".." + seat.Selection.To, "7..8", "its cell gone, the table is picked");
             assert.IsTrue(Window.Instance.Document.ActiveElement == surface, "and the focus is back in the editor");
             assert.IsTrue(TestDom.KeyAlt(surface, "F10"), "Alt+F10 on a picked table is stopped");
             assert.Equal(Focused(), "table-menu", "and focuses its corner");
             Keyed("Escape");
-            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), "7..8", "Esc picks it again");
+            assert.Equal(seat.Selection.From + ".." + seat.Selection.To, "7..8", "Esc picks it again");
             assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
 
             stage.Clear();
@@ -353,14 +353,14 @@ namespace Editor.UnitTests
             assert.Equal(Focused(), "table-add-col @1", "Right goes to the + between the columns");
             Keyed("Enter");
             var grid = TableGrid.Of(seat.Doc, "b/A.1", seat.Specs);
-            assert.Equal(grid.Cols.Count.ToString() + " " + grid.Cols[0] + " " + grid.Cols[2], "3 A.4 A.5", "Enter on it inserts a column there");
+            assert.Equal(grid.Cols.Count + " " + grid.Cols[0] + " " + grid.Cols[2], "3 A.4 A.5", "Enter on it inserts a column there");
             assert.Equal(Focused(), "table-add-col @1", "and the focus stays on it");
 
             Keyed("End");
             assert.Equal(Focused(), "table-add-col @3", "End goes to the last +");
             assert.IsTrue(Keyed(" "), "Space is stopped");
             grid = TableGrid.Of(seat.Doc, "b/A.1", seat.Specs);
-            assert.Equal(grid.Cols.Count.ToString() + " " + grid.Cols[2], "4 A.5", "and appends a column");
+            assert.Equal(grid.Cols.Count + " " + grid.Cols[2], "4 A.5", "and appends a column");
             Keyed("Home");
             Keyed("ArrowLeft");
             assert.Equal(Focused(), "table-menu", "Home, then Left, reach the corner");
@@ -444,10 +444,10 @@ namespace Editor.UnitTests
             relay.Seats[1].Execute(Commands.DeleteRow("b/A.1", "A.3"));
             relay.Drain();
             var box = DomShims.Rect(surface.QuerySelector("[data-test=table]"));
-            assert.Equal(surface.QuerySelectorAll("[data-test=cell]").Length.ToString() + " " + (box.Width > 4 && box.Height > 4).ToString(), "0 true", "no cell is left, and the table is a box with a size");
+            assert.Equal(surface.QuerySelectorAll("[data-test=cell]").Length + " " + (box.Width > 4 && box.Height > 4).ToString(), "0 true", "no cell is left, and the table is a box with a size");
 
             assert.IsTrue(TestDom.Press(surface.QuerySelector("[data-test=object]")), "a press on it is stopped");
-            assert.Equal(a.Selection.From.ToString() + ".." + a.Selection.To.ToString(), "7..8", "and picks it");
+            assert.Equal(a.Selection.From + ".." + a.Selection.To, "7..8", "and picks it");
             TestDom.Fire(surface, "beforeinput", "deleteContentForward", null);
             relay.Drain();
             assert.IsTrue(surface.QuerySelector("[data-test=table]") == null && relay.Verdict() == null, "Delete removes it in both seats");
@@ -481,6 +481,44 @@ namespace Editor.UnitTests
                 var grid = TableGrid.Of(seat.Doc, "b/A.1", seat.Specs);
                 assert.Equal(grid.ColSizes[0] + " " + grid.ColSizes[1], "999999* 999999*", "both columns keep their shares");
                 assert.Equal(seat.UndoDepth, depth, "and the drag made no edit");
+                assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
+            });
+        }
+
+        // A drag between two equal star columns splits their total share anew, written as a number
+        // joined to "*" (TableTools.Share). Moving the border by an eighth of the pair's width, in a
+        // 640 px host, makes 1* 1* into 1.25* 0.75*, and one Undo gives both 1* back. Fails if the
+        // split is refused, rounded to whole shares, or written as anything but the number.
+        [Test]
+        public static void A_drag_between_two_equal_shares_splits_them_by_its_fraction_and_one_undo_restores_them(Assert assert)
+        {
+            var seat = new Relay("Hello", 1).Seats[0];
+            seat.Select(Sel.Caret(Doc.Body, 6));
+            seat.Execute(Commands.Table(2, 2));
+            seat.Execute(Commands.Prop("b/A.1", "A.4", TableGrid.SizeKey, "1*"));
+            seat.Execute(Commands.Prop("b/A.1", "A.5", TableGrid.SizeKey, "1*"));
+            var stage = new Stage();
+            var surface = stage.Mount(seat);
+            surface.Style.Width = "640px";
+            TestDom.Caret(CellAt(surface, "A.2", "A.4"), 0);
+            Later(assert, stage, () =>
+            {
+                // The pair's edges as the tools measured them: each column + button is centred on one.
+                var left = Middle(Tool(surface, "[data-test=table-add-col][data-at=\"0\"]"));
+                var split = Middle(Tool(surface, "[data-test=table-add-col][data-at=\"1\"]"));
+                var right = Middle(Tool(surface, "[data-test=table-add-col][data-at=\"2\"]"));
+                var move = Math.Round((right - left) * 5 / 8 - (split - left));
+                var handle = Tool(surface, "[data-test=table-col-resize][data-col=\"A.4\"]");
+                var at = DomShims.Rect(handle);
+                TestDom.Pointer(handle, "pointerdown", at.Left + 4, at.Top + 4);
+                TestDom.Pointer(handle, "pointermove", at.Left + 4 + move, at.Top + 4);
+                TestDom.Pointer(handle, "pointerup", at.Left + 4 + move, at.Top + 4);
+                var grid = TableGrid.Of(seat.Doc, "b/A.1", seat.Specs);
+                assert.Equal(grid.ColSizes[0] + " " + grid.ColSizes[1], "1.25* 0.75*", "an eighth of the pair moves a quarter share across");
+
+                seat.Undo();
+                grid = TableGrid.Of(seat.Doc, "b/A.1", seat.Specs);
+                assert.Equal(grid.ColSizes[0] + " " + grid.ColSizes[1], "1* 1*", "one Undo restores both shares");
                 assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
             });
         }
@@ -543,7 +581,7 @@ namespace Editor.UnitTests
             Later(assert, stage, () =>
             {
                 var drawn = DomShims.Rect(surface.QuerySelector("[data-test=table]")).Height;
-                assert.IsTrue(drawn > 9999, "the table is drawn taller than 9999 px: " + drawn.ToString());
+                assert.IsTrue(drawn > 9999, "the table is drawn taller than 9999 px: " + drawn);
                 TestDom.Click(Tool(surface, "[data-test=table-menu]"));
                 TestDom.Click(Tool(surface, "[data-test=table-size-px]"));
                 assert.Equal(seat.Doc.Open(Doc.Body).Items[7].Props.Get(TableGrid.HeightKey), "9999px", "Fixed stores the largest height a size may be");
@@ -681,7 +719,7 @@ namespace Editor.UnitTests
             TestDom.Span(surface.FirstChild.FirstChild.FirstChild, 2, cell.FirstChild, 0);
             assert.IsTrue(TestDom.KeyCtrl(cell, "b"), "Ctrl+B is the editor's");
             assert.Equal(Bolds(body, 1, 6), "..bbb", "the body text the selection covers is bold, and the stale \"He\" is not");
-            assert.Equal(seat.Selection.Path + "@" + seat.Selection.Anchor.Offset.ToString() + "-" + seat.Selection.Head.Offset.ToString(), "b@3-" + (island + 1).ToString(), "the selection runs from its anchor to past the table");
+            assert.Equal(seat.Selection.Path + "@" + seat.Selection.Anchor.Offset + "-" + seat.Selection.Head.Offset, "b@3-" + (island + 1), "the selection runs from its anchor to past the table");
             assert.IsTrue(Caret() == null, "the browser shows it in the body, not in a cell");
 
             // From a cell out into the body: a caret at the anchor, in the cell.
@@ -749,7 +787,7 @@ namespace Editor.UnitTests
             TestDom.Span(TextIn(from), 1, TextIn(to), 1);
             assert.IsTrue(TestDom.KeyCtrl(from, "b"), "Ctrl+B is the editor's");
             assert.Equal(Bolds(seat.Doc.Open("b/A.1/A.2/A.4"), 1, 3) + " " + Bolds(seat.Doc.Open("b/A.1/A.2/A.5"), 1, 3), ".. ..", "no text in either cell turned bold");
-            assert.Equal(seat.Selection.Path + "@" + seat.Selection.Anchor.Offset.ToString() + "-" + seat.Selection.Head.Offset.ToString(), "b/A.1/A.2/A.4@2-2", "a caret at the anchor, in its cell");
+            assert.Equal(seat.Selection.Path + "@" + seat.Selection.Anchor.Offset + "-" + seat.Selection.Head.Offset, "b/A.1/A.2/A.4@2-2", "a caret at the anchor, in its cell");
             assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
 
             stage.Clear();
@@ -820,7 +858,7 @@ namespace Editor.UnitTests
             var cell = Caret();
             if (cell == null) return "none";
             var selection = DomShims.Selection();
-            return cell.GetAttribute("data-row") + "/" + cell.GetAttribute("data-col") + "@" + EditorView.CellOffset(cell, selection.FocusNode, selection.FocusOffset).ToString();
+            return cell.GetAttribute("data-row") + "/" + cell.GetAttribute("data-col") + "@" + EditorView.CellOffset(cell, selection.FocusNode, selection.FocusOffset);
         }
 
         // The tools draw after the caret's selectionchange, once the browser is idle. The test
@@ -844,6 +882,13 @@ namespace Editor.UnitTests
                     done();
                 }
             }, 20);
+        }
+
+        // The x of an element's middle.
+        private static double Middle(Element element)
+        {
+            var box = DomShims.Rect(element);
+            return (box.Left + box.Right) / 2;
         }
 
         // In this editor's tools or their menu: they come right after its host (TableTools).
@@ -1003,14 +1048,14 @@ namespace Editor.UnitTests
             TestDom.Compose(cell, "compositionend", "x");
             assert.IsFalse(seat.Hold, "compositionend ends it");
             assert.Equal(Grid(seat), "abx| / |", "the composed text is in the cell, once");
-            assert.Equal(sent.ToString() + " " + (seat.UndoDepth - depth).ToString(), "1 1", "as one batch and one undo step");
+            assert.Equal(sent + " " + (seat.UndoDepth - depth), "1 1", "as one batch and one undo step");
             assert.Equal(CaretAt(), "A.2/A.4@3", "the caret is after it");
 
             TestDom.Blur(CellAt(surface, "A.2", "A.4"));
             TestDom.Compose(CellAt(surface, "A.2", "A.4"), "compositionend", "x");
             seat.Outgoing -= count;
             assert.Equal(Grid(seat), "abx| / |", "a blur and a second compositionend after it change nothing");
-            assert.Equal(sent.ToString() + " " + (seat.UndoDepth - depth).ToString(), "1 1", "and send nothing more");
+            assert.Equal(sent + " " + (seat.UndoDepth - depth), "1 1", "and send nothing more");
             assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
 
             stage.Clear();
@@ -1041,7 +1086,7 @@ namespace Editor.UnitTests
             var surface = stage.Mount(seat);
             Typed(CellAt(surface, "A.2", "A.4"), "a");
             assert.IsTrue(TestDom.Key(Caret(), "Escape", false), "Esc in the cell is stopped");
-            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), "7..8", "and picks the table");
+            assert.Equal(seat.Selection.From + ".." + seat.Selection.To, "7..8", "and picks the table");
 
             var other = CellAt(surface, "A.3", "A.5");
             DomShims.FocusStill(other);

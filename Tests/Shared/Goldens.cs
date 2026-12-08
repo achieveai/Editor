@@ -742,7 +742,7 @@ namespace Editor.Tests.Shared
                     source = "";
                 }
 
-                var id = "O." + (items.Count + 1).ToString();
+                var id = "O." + (items.Count + 1);
                 items.Add(Item.OfObject(id, type, props));
                 if (type == TableGrid.Type) Grid(doc, Doc.Body + "/" + id, source, specs);
                 else if (source.Length > 0) new InsertOp(Doc.Body + "/" + id, 1, Item.Chars(source, Props.Empty)).Apply(doc, specs, null);
@@ -782,14 +782,14 @@ namespace Editor.Tests.Shared
             var rows = grid.Split('\n');
             var width = rows[0].Split('\t').Length;
             var parts = new Item[rows.Length + width];
-            for (var i = 0; i < parts.Length; i++) parts[i] = Item.OfObject(i < rows.Length ? "R." + (i + 1).ToString() : "C." + (i - rows.Length + 1).ToString(), i < rows.Length ? TableGrid.Row : TableGrid.Col, Props.Empty);
+            for (var i = 0; i < parts.Length; i++) parts[i] = Item.OfObject(i < rows.Length ? "R." + (i + 1) : "C." + (i - rows.Length + 1), i < rows.Length ? TableGrid.Row : TableGrid.Col, Props.Empty);
             new InsertOp(table, 1, parts).Apply(doc, specs, null);
             for (var r = 0; r < rows.Length; r++)
             {
                 var cells = rows[r].Split('\t');
                 for (var c = 0; c < width; c++)
                 {
-                    var path = TableGrid.Cell(table, "R." + (r + 1).ToString(), "C." + (c + 1).ToString());
+                    var path = TableGrid.Cell(table, "R." + (r + 1), "C." + (c + 1));
                     if (cells[c].Length > 0) new InsertOp(path, 1, Item.Chars(cells[c], Props.Empty)).Apply(doc, specs, null);
                 }
             }

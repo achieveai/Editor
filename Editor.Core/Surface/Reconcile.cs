@@ -331,7 +331,7 @@ namespace Editor.Core.Surface
             {
                 var item = items[i];
                 if (item.Kind == ItemKind.Object && types.IndexOf(item.Type) < 0) types.Add(item.Type);
-                if (types.Count > TypeUnits.Length) throw new NotSupportedException("Replay lines up at most " + TypeUnits.Length.ToString() + " object types.");
+                if (types.Count > TypeUnits.Length) throw new NotSupportedException("Replay lines up at most " + TypeUnits.Length + " object types.");
                 units.Add(item.Kind == ItemKind.Object ? TypeUnits.Substring(types.IndexOf(item.Type), 1) : item.Kind == ItemKind.Break ? "\n" : Ordinal.IndexOf(TypeUnits, item.Text, 0) >= 0 ? ParaText.Island : item.Text);
             }
 

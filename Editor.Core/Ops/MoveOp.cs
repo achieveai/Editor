@@ -95,7 +95,7 @@ namespace Editor.Core.Ops
 
         public override string Describe()
         {
-            return "Move " + this.Path + " " + this.Start.ToString() + ".." + this.End.ToString() + " >" + this.Target.ToString();
+            return "Move " + this.Path + " " + this.Start + ".." + this.End + " >" + this.Target;
         }
 
         /// <summary>

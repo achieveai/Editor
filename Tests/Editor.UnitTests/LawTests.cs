@@ -76,14 +76,14 @@ namespace Editor.UnitTests
             Laws.Run(seed, 100, Laws.Whole, relay => stage.MountAll(relay));
             stage.Clear();
             var fault = stage.Fault ?? stage.Silent();
-            return fault == null ? null : "patch law, seed " + seed.ToString() + ": " + fault;
+            return fault == null ? null : "patch law, seed " + seed + ": " + fault;
         }
 
         private static void Holds(Assert assert, int seeds, Func<int, string> law)
         {
             string broke = null;
             for (var seed = 1; seed <= seeds && broke == null; seed++) broke = law(seed);
-            assert.IsTrue(broke == null, broke == null ? "holds for seeds 1 to " + seeds.ToString() : broke);
+            assert.IsTrue(broke == null, broke == null ? "holds for seeds 1 to " + seeds : broke);
         }
     }
 }

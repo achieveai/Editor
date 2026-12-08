@@ -67,7 +67,7 @@ namespace Editor.Core.Formats
         {
             this.parse = parse;
             this.colors = specs.Find(SpecTable.Color);
-            if (this.colors == null) throw new NotSupportedException("HTML needs a colour row.");
+            if (this.colors == null) throw new InvalidOperationException("HTML needs a colour row.");
         }
 
         public string Name { get { return Format; } }
@@ -136,7 +136,7 @@ namespace Editor.Core.Formats
                 var digit = shape.Get(SpecTable.Heading);
                 var heading = digit != null && digit.Length == 1 && "123456".IndexOf(digit[0]) >= 0 ? "h" + digit : null;
                 var align = shape.Get(SpecTable.Align);
-                var style = (tag == null && level > 1 ? ";margin-left:" + ((level - 1) * 2).ToString() + "em" : "")
+                var style = (tag == null && level > 1 ? ";margin-left:" + ((level - 1) * 2) + "em" : "")
                     + (align == "center" || align == "right" ? ";text-align:" + align : "");
                 var outer = tag != null ? "li" : heading ?? "p";
                 var inner = tag != null && heading != null ? "<" + heading + ">" : "";
@@ -328,7 +328,7 @@ namespace Editor.Core.Formats
                 {
                     if (grid.Down(r, c) == 0) continue;
                     var cell = TableGrid.Find(doc, TableGrid.Cell(table, grid.Rows[r], grid.Cols[c]));
-                    var span = (grid.Right(r, c) > 1 ? " colspan=\"" + grid.Right(r, c).ToString() + "\"" : "") + (grid.Down(r, c) > 1 ? " rowspan=\"" + grid.Down(r, c).ToString() + "\"" : "");
+                    var span = (grid.Right(r, c) > 1 ? " colspan=\"" + grid.Right(r, c) + "\"" : "") + (grid.Down(r, c) > 1 ? " rowspan=\"" + grid.Down(r, c) + "\"" : "");
                     text += "<td" + span + ">" + (cell == null ? "" : this.Write(Slice(cell, 1, cell.Items.Count, specs), specs, doc, false).Text.Replace("\n", "")) + "</td>";
                 }
 

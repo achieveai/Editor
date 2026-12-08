@@ -54,7 +54,7 @@ namespace Editor.Core.Ops
             var items = doc.Open(this.Path).Items;
             if (this.From < 0 || this.From > this.To || this.To > items.Count)
             {
-                throw new ArgumentException("Set " + this.From.ToString() + ".." + this.To.ToString() + " is outside flow " + this.Path + ".");
+                throw new ArgumentException("Set " + this.From + ".." + this.To + " is outside flow " + this.Path + ".");
             }
 
             // One inverse Set per run of items that had the same old value.
@@ -80,7 +80,7 @@ namespace Editor.Core.Ops
 
         public override string Describe()
         {
-            return "Set " + this.Path + " " + this.From.ToString() + ".." + this.To.ToString() + " " + this.Key + "=" + (this.Value == null ? "null" : this.Value) + (this.Yields ? " under" : "");
+            return "Set " + this.Path + " " + this.From + ".." + this.To + " " + this.Key + "=" + (this.Value == null ? "null" : this.Value) + (this.Yields ? " under" : "");
         }
 
         /// <summary>The same Set, as one that yields.</summary>

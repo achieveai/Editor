@@ -42,7 +42,7 @@ namespace Editor.Core.Model
             if (key == null) throw new ArgumentException("A property needs a key.");
 
             var at = 0;
-            while (at < this.keys.Length && Ordinal.Compare(this.keys[at], key) < 0) at++;
+            while (at < this.keys.Length && string.CompareOrdinal(this.keys[at], key) < 0) at++;
 
             var found = at < this.keys.Length && this.keys[at] == key;
             if (found ? this.values[at] == value : value == null) return this;

@@ -64,7 +64,7 @@ namespace Editor.Core.Sync
 
             if (batch.BaseVersion < this.start || batch.BaseVersion > this.Version)
             {
-                throw new ArgumentException("Batch " + batch.Id + " was made on version " + batch.BaseVersion.ToString() + ". The authority holds versions " + this.start.ToString() + " to " + this.Version.ToString() + ".");
+                throw new ArgumentException("Batch " + batch.Id + " was made on version " + batch.BaseVersion + ". The authority holds versions " + this.start + " to " + this.Version + ".");
             }
 
             var ops = new List<Op>(batch.Ops);
@@ -81,7 +81,7 @@ namespace Editor.Core.Sync
             var staged = this.Doc.Clone();
             for (var i = 0; i < ops.Count; i++) ops[i].Apply(staged, this.specs, null);
             var accepts = this.Accepts;
-            if (accepts != null && !accepts(staged)) throw new NotSupportedException("Batch " + batch.Id + " was not accepted.");
+            if (accepts != null && !accepts(staged)) throw new InvalidOperationException("Batch " + batch.Id + " was not accepted.");
             for (var i = 0; i < ops.Count; i++) ops[i].Apply(this.Doc, this.specs, null);
 
             this.history.Add(ops);

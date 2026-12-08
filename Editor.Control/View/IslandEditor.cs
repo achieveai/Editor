@@ -44,7 +44,7 @@ namespace Editor.Control.View
         private Element box;
         private TextAreaElement source;
         private string flow;
-        private List<Element> inputs;
+        private List<InputElement> inputs;
         private string[] keys;
         private string id;
 
@@ -144,7 +144,7 @@ namespace Editor.Control.View
             }
 
             this.keys = this.renderers.Keys(item.Type);
-            this.inputs = new List<Element>();
+            this.inputs = new List<InputElement>();
             for (var k = 0; k < this.keys.Length; k++) this.inputs.Add(this.Input(this.keys[k]));
 
             var preview = document.CreateElement("div");
@@ -165,9 +165,9 @@ namespace Editor.Control.View
         // A box for one prop: its text goes in as one Prop when it changes (Enter, or leaving the box).
         // Then the box shows what was stored (an alt goes in cleaned), as Show skips the focused box;
         // a refused src or width stays as typed beside its status. No island, no write back.
-        private Element Input(string key)
+        private InputElement Input(string key)
         {
-            var input = Window.Instance.Document.CreateElement("input");
+            var input = (InputElement)Window.Instance.Document.CreateElement("input");
             input.SetAttribute("data-test", "island-prop-" + key);
             input.SetAttribute("placeholder", key);
             input.Bind("change", (element, evt) =>
@@ -371,15 +371,15 @@ namespace Editor.Control.View
             var preview = this.box.QuerySelector("[data-test=island-preview]");
             if (this.renderers.Has(item.Type)) this.renderers.Paint(preview, item.Type, text, item.Props);
             else preview.TextContent = text;
-            for (var k = 0; k < this.inputs.Count; k++) if (this.inputs[k] != Window.Instance.Document.ActiveElement) ((InputElement)this.inputs[k]).Value = item.Props.Get(this.keys[k]) ?? "";
+            for (var k = 0; k < this.inputs.Count; k++) if (this.inputs[k] != Window.Instance.Document.ActiveElement) this.inputs[k].Value = item.Props.Get(this.keys[k]) ?? "";
 
             var at = DomShims.Rect(this.Island(this.id));
             var edge = DomShims.Rect(this.surface);
-            this.box.Style.MaxWidth = edge.Width.ToString() + "px";
-            this.box.Style.MaxHeight = edge.Height.ToString() + "px";
+            this.box.Style.MaxWidth = edge.Width + "px";
+            this.box.Style.MaxHeight = edge.Height + "px";
             var own = DomShims.Rect(this.box);
-            this.box.Style.Left = (Math.Max(edge.Left, Math.Min(at.Left, edge.Right - own.Width)) + Window.Instance.PageXOffset).ToString() + "px";
-            this.box.Style.Top = (Math.Max(edge.Top, at.Bottom + 4) + Window.Instance.PageYOffset).ToString() + "px";
+            this.box.Style.Left = (Math.Max(edge.Left, Math.Min(at.Left, edge.Right - own.Width)) + Window.Instance.PageXOffset) + "px";
+            this.box.Style.Top = (Math.Max(edge.Top, at.Bottom + 4) + Window.Instance.PageYOffset) + "px";
         }
 
         // The shown island with this id, or null when the object is hidden or gone.

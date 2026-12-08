@@ -84,7 +84,7 @@ namespace Editor.Core.Ops
         /// </summary>
         public virtual List<Op> Moved(Op over)
         {
-            throw new NotSupportedException(this.Kind + " is never part of an undo step.");
+            throw new InvalidOperationException(this.Kind + " is never part of an undo step.");
         }
 
         /// <summary>The op as one line of the ops log. It holds document text: never send it to a server log.</summary>

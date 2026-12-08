@@ -38,13 +38,11 @@ namespace Editor.Core.Ops
             if (this.last >= Max)
             {
                 this.Refused++;
-                throw new NotSupportedException("Seat " + this.seat + " has no ids left: its count is at " + Max.ToString() + ".");
+                throw new InvalidOperationException("Seat " + this.seat + " has no ids left: its count is at " + Max + ".");
             }
 
             this.last++;
-            // ToString, not a bare number: NScript boxes a number joined to a string, and the box
-            // prints as a number only while some code in the bundle calls int.ToString().
-            return this.seat + "." + this.last.ToString();
+            return this.seat + "." + this.last;
         }
     }
 }

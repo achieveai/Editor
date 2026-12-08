@@ -212,7 +212,7 @@ namespace Editor.Core.Sync
             if (format == Markdown.Format) return Markdown.Instance;
             if (format == Markdown.File) return Markdown.FileInstance;
             if (format != Formats.Html.Format) throw new NotSupportedException("Edit takes " + Markdown.Format + " or " + Formats.Html.Format + ", and Read " + DocJson.Format + " too, not " + format + ".");
-            if (this.Html == null) throw new NotSupportedException("html needs a markup parser");
+            if (this.Html == null) throw new InvalidOperationException("html needs a markup parser");
             return this.Html;
         }
 
@@ -263,10 +263,9 @@ namespace Editor.Core.Sync
                 action();
                 return true;
             }
-            catch (Exception error)
+            catch (Exception)
             {
-                // The same error object goes on: NScript 1.1.22 has no implicit rethrow (throw;).
-                if (this.ids.Refused + this.steps.Refused == refused) throw error;
+                if (this.ids.Refused + this.steps.Refused == refused) throw;
                 this.Status = NoIds;
                 return false;
             }
@@ -470,7 +469,7 @@ namespace Editor.Core.Sync
 
             this.batches++;
             var batch = new Batch(
-                this.Seat + "#" + this.batches.ToString(), this.Seat, this.User, this.Version, this.waiting.ToArray(), this.waitingFrom, this.Selection, this.waitingOrigin);
+                this.Seat + "#" + this.batches, this.Seat, this.User, this.Version, this.waiting.ToArray(), this.waitingFrom, this.Selection, this.waitingOrigin);
             this.InFlight = batch.Id;
             this.inFlightBatch = this.batches;
             this.sent = this.waiting;
@@ -712,7 +711,7 @@ namespace Editor.Core.Sync
         {
             if (version != this.Version + 1)
             {
-                throw new ArgumentException("Seat " + this.Seat + " is at version " + this.Version.ToString() + " and was given version " + version.ToString() + ".");
+                throw new ArgumentException("Seat " + this.Seat + " is at version " + this.Version + " and was given version " + version + ".");
             }
         }
 

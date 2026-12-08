@@ -47,15 +47,15 @@ namespace Editor.Tests.Shared
                 var props = rng.Next(3) == 0 ? Props.Empty.With(SpecTable.Bold, SpecTable.On) : Props.Empty;
                 var color = rng.Next(4);
                 if (color < 2) props = props.With(SpecTable.Color, color == 0 ? "red" : "blue");
-                if (rng.Next(6) == 0) props = props.With(SpecTable.Link, "https://e.x/" + rng.Next(2).ToString());
-                var hide = specs.HideKey("x." + at.ToString());
+                if (rng.Next(6) == 0) props = props.With(SpecTable.Link, "https://e.x/" + rng.Next(2));
+                var hide = specs.HideKey("x." + at);
                 var look = rng.Next(8);
                 if (look == 0) props = props.With(hide, SpecTable.On);
                 if (look == 1) props = props.With(hide, SpecTable.On).With(specs.PartnerOf(hide), SpecTable.On);
                 var roll = rng.Next(Units.Length + 3);
                 var item = roll < 2 ? Item.OfBreak(Shaped(props, rng))
                     : roll < Units.Length + 2 ? Item.OfChar(ParaText.Clean(Units.Substring(roll - 2, 1)), props)
-                    : Drawn(doc, specs, "o." + at.ToString(), props, rng);
+                    : Drawn(doc, specs, "o." + at, props, rng);
                 new InsertOp(Doc.Body, at, new[] { item }).Apply(doc, specs, null);
             }
 
@@ -70,7 +70,7 @@ namespace Editor.Tests.Shared
             var written = html.Write(body, specs, doc);
             var parsed = html.Read(written.Text);
             var read = parsed.Items;
-            var label = "seed " + seed.ToString() + ", text \"" + written.Text + "\"";
+            var label = "seed " + seed + ", text \"" + written.Text + "\"";
             var content = Reconcile.Content(read);
             if (content != written.Content) return label + ": reads back as \"" + content + "\", written as \"" + written.Content + "\"";
 
@@ -82,21 +82,21 @@ namespace Editor.Tests.Shared
             {
                 var alone = ParaText.Text(body, starts[ParaText.IndexAt(starts, i)], specs).Length == 1;
                 var joined = body.Items[i].Type == "smiles" && !specs.IsHidden(body.Items[i].Props) && !alone && written.Map.IndexOf(i) < 0;
-                if (body.Items[i].Kind == ItemKind.Object && specs.IsStruck(body.Items[i].Props) && written.Map.IndexOf(i) >= 0 && parsed.Struck == 0) return label + ": struck object " + i.ToString() + " reads back unstruck";
-                if (joined && !written.Losses.Contains("smiles")) return label + ": SMILES " + i.ToString() + " is left out with no loss line";
-                if (!specs.IsHidden(body.Items[i].Props) && !joined) shown += " " + i.ToString();
+                if (body.Items[i].Kind == ItemKind.Object && specs.IsStruck(body.Items[i].Props) && written.Map.IndexOf(i) >= 0 && parsed.Struck == 0) return label + ": struck object " + i + " reads back unstruck";
+                if (joined && !written.Losses.Contains("smiles")) return label + ": SMILES " + i + " is left out with no loss line";
+                if (!specs.IsHidden(body.Items[i].Props) && !joined) shown += " " + i;
             }
 
             var mapped = "";
             for (var k = 0; k < read.Count; k++)
             {
-                if (written.Map[k] >= 0) mapped += " " + written.Map[k].ToString();
+                if (written.Map[k] >= 0) mapped += " " + written.Map[k];
                 if (read[k].Kind == ItemKind.Break)
                 {
                     // A block reads back with the shape of its head, the hidden first break on the -1 line.
                     var head = ParaText.Head(body, written.Map[k], specs);
                     var want = Shape(head < 0 ? Props.Empty : body.Items[head].Props);
-                    if (!want.SameAs(Shape(read[k].Props))) return label + ": block item " + k.ToString() + " reads back unlike view item " + written.Map[k].ToString();
+                    if (!want.SameAs(Shape(read[k].Props))) return label + ": block item " + k + " reads back unlike view item " + written.Map[k];
                     continue;
                 }
 
@@ -106,13 +106,13 @@ namespace Editor.Tests.Shared
                 {
                     var alike = read[k].Kind == viewItem.Kind && read[k].Type == viewItem.Type && read[k].Text == ParaText.Source(doc, Doc.Body, viewItem, specs)
                         && read[k].Props.Get("src") == view.Get("src") && read[k].Props.Get("alt") == view.Get("alt") && read[k].Props.Get("width") == view.Get("width");
-                    if (!alike) return label + ": object " + k.ToString() + " reads back unlike view item " + written.Map[k].ToString();
+                    if (!alike) return label + ": object " + k + " reads back unlike view item " + written.Map[k];
                     continue;
                 }
 
                 var bold = (view.Get(SpecTable.Bold) != null) == (read[k].Props.Get(SpecTable.Bold) != null);
                 var same = bold && view.Get(SpecTable.Color) == read[k].Props.Get(SpecTable.Color) && view.Get(SpecTable.Link) == read[k].Props.Get(SpecTable.Link);
-                if (!same) return label + ": item " + k.ToString() + " reads back unlike view item " + written.Map[k].ToString();
+                if (!same) return label + ": item " + k + " reads back unlike view item " + written.Map[k];
             }
 
             if (shown != mapped) return label + ": shown" + shown + ", written" + mapped;

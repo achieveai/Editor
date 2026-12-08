@@ -61,7 +61,7 @@ namespace Editor.Demo
             link.Offline = offline;
             var state = offline ? "offline" : "online";
             Log.Info("Editor wire", new[] { "seat", link.Session.Seat, "state", state, "up", link.Up.Count.ToString(), "down", link.Down.Count.ToString() });
-            this.page.Add(link.Session.Seat, state, "up " + link.Up.Count.ToString() + ", down " + link.Down.Count.ToString() + " waiting on the wire");
+            this.page.Add(link.Session.Seat, state, "up " + link.Up.Count + ", down " + link.Down.Count + " waiting on the wire");
             this.Pump();
             this.moved();
         }
@@ -70,7 +70,7 @@ namespace Editor.Demo
         {
             link.InFlight = batch.Id;
             Log.Info("Editor submit", Fields(batch, "base", batch.BaseVersion));
-            this.page.Add(batch.Seat, "submit", batch.Id + " | base " + batch.BaseVersion.ToString() + " | " + batch.Ops.Length.ToString() + " op(s)");
+            this.page.Add(batch.Seat, "submit", batch.Id + " | base " + batch.BaseVersion + " | " + batch.Ops.Length + " op(s)");
             this.Post(link.Up, () => this.authority.Submit(batch));
         }
 
@@ -160,7 +160,7 @@ namespace Editor.Demo
             var shape = "";
             for (var i = 0; i < batch.Ops.Length; i++)
             {
-                shape += (i == 0 ? "" : ",") + batch.Ops[i].Kind + ":" + (batch.Ops[i].To - batch.Ops[i].From).ToString();
+                shape += (i == 0 ? "" : ",") + batch.Ops[i].Kind + ":" + (batch.Ops[i].To - batch.Ops[i].From);
             }
 
             return new[] { "seat", batch.Seat, "batch", batch.Id, name, number.ToString(), "ops", shape };

@@ -1343,11 +1343,11 @@ namespace Editor.Core.Formats
             for (var i = 0; i < losses.Count; i++)
             {
                 if (Ordinal.IndexOf(losses[i], look + ": ", 0) != 0) continue;
-                losses[i] = losses[i].Replace(": block ", ": blocks ") + ", " + block.ToString();
+                losses[i] = losses[i].Replace(": block ", ": blocks ") + ", " + block;
                 return;
             }
 
-            losses.Add(look + ": block " + block.ToString());
+            losses.Add(look + ": block " + block);
         }
 
         // A paragraph's text as characters, after its markers. As in CommonMark, \x is a literal x

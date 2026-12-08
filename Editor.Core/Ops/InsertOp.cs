@@ -23,7 +23,7 @@ namespace Editor.Core.Ops
         public override List<Op> Apply(Doc doc, SpecTable specs, string step)
         {
             var items = doc.Open(this.Path).Items;
-            if (this.At < 0 || this.At > items.Count) throw new ArgumentException("Insert at " + this.At.ToString() + " is outside flow " + this.Path + ".");
+            if (this.At < 0 || this.At > items.Count) throw new ArgumentException("Insert at " + this.At + " is outside flow " + this.Path + ".");
 
             // Clones: the same op is applied at every seat, and each seat changes its own items.
             for (var i = 0; i < this.Items.Length; i++) items.Insert(this.At + i, this.Items[i].Clone());
@@ -44,7 +44,7 @@ namespace Editor.Core.Ops
         // Insert b@12 "blue " bold=1, "x"
         public override string Describe()
         {
-            var line = "Insert " + this.Path + "@" + this.At.ToString();
+            var line = "Insert " + this.Path + "@" + this.At;
             var i = 0;
             while (i < this.Items.Length)
             {

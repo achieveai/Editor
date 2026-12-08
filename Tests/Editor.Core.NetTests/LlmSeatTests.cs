@@ -122,8 +122,8 @@ namespace Editor.Core.NetTests
             Assert.Empty(twice.Changed);
             Assert.Equal("", twice.Reason);
 
-            Assert.Throws<NotSupportedException>(() => seat.Read("html"));
-            Assert.Throws<NotSupportedException>(() => seat.Edit("html", Pairs("big", "small")));
+            Assert.Throws<InvalidOperationException>(() => seat.Read("html"));
+            Assert.Throws<InvalidOperationException>(() => seat.Edit("html", Pairs("big", "small")));
 
             Assert.Single(room.Committed);
             Assert.Equal(0, seat.UndoDepth);

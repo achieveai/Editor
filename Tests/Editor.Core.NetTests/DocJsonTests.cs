@@ -30,10 +30,9 @@ namespace Editor.Core.NetTests
         }
 
         // DocJson takes a dump or nothing: each row is the golden dump with one thing changed (find made
-        // replace), or with find null no dump at all, and Read throws a plain Exception, the one
-        // whose message the browser keeps (achieveai/NScript#167); its text is not pinned. A row
-        // fails if Read takes that text, or throws another type, such as .NET's index out of range
-        // at the end of the text.
+        // replace), or with find null no dump at all, and Read throws a FormatException; its text is
+        // not pinned. A row fails if Read takes that text, or throws another type, such as .NET's
+        // index out of range at the end of the text.
         [Theory]
         [Trait("Priority", "P1")]
         [InlineData("keys out of order", "{\"object\":\"A.1\",\"type\":\"note\"", "{\"type\":\"note\",\"object\":\"A.1\"")]
@@ -61,7 +60,7 @@ namespace Editor.Core.NetTests
             var text = find == null ? replace : Goldens.G5Json.Replace(find, replace);
 
             Assert.False(text == Goldens.G5Json, why + ": the row changes nothing in G5's dump");
-            Assert.Throws<Exception>(() => DocJson.Read(text));
+            Assert.Throws<FormatException>(() => DocJson.Read(text));
         }
 
         // PR #229 review round 4 (DocJson.cs:327, Html.cs:611, Html.cs:672): a loaded document is
@@ -188,7 +187,7 @@ namespace Editor.Core.NetTests
         {
             var ids = new Ids("A", Ids.Max - 1);
             Assert.Equal("A." + Ids.Max.ToString(), ids.Next());
-            Assert.Throws<NotSupportedException>(() => ids.Next());
+            Assert.Throws<InvalidOperationException>(() => ids.Next());
             Assert.Equal(1, ids.Refused);
 
             var c = Restored(new InsertOp(Doc.Body, 16, new[] { Item.OfObject("A." + Ids.Max.ToString(), "note", Props.Empty) }));

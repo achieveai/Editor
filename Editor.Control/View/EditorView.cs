@@ -490,7 +490,7 @@ namespace Editor.Control.View
             {
                 var dom = i < drawn ? this.surface.ChildNodes[i].As<Element>().OuterHTML : "nothing";
                 var fresh = i < starts.Count ? this.Render(starts[i]).OuterHTML : "nothing";
-                if (dom != fresh) fault = "paragraph " + i.ToString() + " | surface " + dom + " | fresh " + fresh;
+                if (dom != fresh) fault = "paragraph " + i + " | surface " + dom + " | fresh " + fresh;
             }
 
             this.watch(fault);
@@ -718,7 +718,7 @@ namespace Editor.Control.View
             {
                 var size = grid.ColSizes[c];
                 var col = this.document.CreateElement("col");
-                if (size != null && size[size.Length - 1] == '*') col.SetAttribute("style", "width: calc((100% - " + fixedWidth.ToString() + "px) * " + Rounded(TableGrid.Number(size) / shares) + ");");
+                if (size != null && size[size.Length - 1] == '*') col.SetAttribute("style", "width: calc((100% - " + fixedWidth + "px) * " + Rounded(TableGrid.Number(size) / shares) + ");");
                 else if (size != null) col.SetAttribute("style", "width: " + size + ";");
                 group.AppendChild(col);
             }
@@ -746,7 +746,7 @@ namespace Editor.Control.View
                 var size = grid.RowSizes[r];
                 var share = size != null && size[size.Length - 1] == '*';
                 if (size != null && !share) heights[r] = size;
-                if (share && table > fixedHeight) heights[r] = Math.Floor((table - fixedHeight) * TableGrid.Number(size) / shares).ToString() + "px";
+                if (share && table > fixedHeight) heights[r] = Math.Floor((table - fixedHeight) * TableGrid.Number(size) / shares) + "px";
             }
 
             return heights;

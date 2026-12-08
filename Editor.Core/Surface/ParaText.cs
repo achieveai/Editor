@@ -116,7 +116,7 @@ namespace Editor.Core.Surface
             for (var left = visible; left > 0; left--)
             {
                 while (offset < end && !IsUnit(flow.Items[offset], specs)) offset++;
-                if (offset == end) throw new ArgumentException("The paragraph at " + start.ToString() + " has fewer than " + visible.ToString() + " units.");
+                if (offset == end) throw new ArgumentException("The paragraph at " + start + " has fewer than " + visible + " units.");
                 offset++;
             }
 

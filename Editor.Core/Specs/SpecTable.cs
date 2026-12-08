@@ -141,7 +141,7 @@ namespace Editor.Core.Specs
         /// <summary>An image width the editor keeps: a whole number from 1 to 2000, in digits with no leading 0.</summary>
         public static bool SafeWidth(string width)
         {
-            return width != null && width.Length > 0 && width.Length <= 4 && Only(width, 0, "0123456789") && width[0] != '0' && (width.Length < 4 || Ordinal.Compare(width, "2000") <= 0);
+            return width != null && width.Length > 0 && width.Length <= 4 && Only(width, 0, "0123456789") && width[0] != '0' && (width.Length < 4 || string.CompareOrdinal(width, "2000") <= 0);
         }
 
         /// <summary>True when every unit of <paramref name="text"/> from <paramref name="from"/> on is one of <paramref name="units"/>.</summary>
@@ -233,7 +233,7 @@ namespace Editor.Core.Specs
                 if (this.rows[i].Hides) return this.rows[i].Key + id;
             }
 
-            throw new NotSupportedException("No property in the table hides items.");
+            throw new InvalidOperationException("No property in the table hides items.");
         }
 
         /// <summary>

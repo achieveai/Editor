@@ -92,7 +92,7 @@ namespace Editor.Control
             this.style.ClassList.Add("ed-tool-style");
             this.style.SetAttribute("title", "Paragraph style");
             Option(this.style, "", "Text");
-            for (var n = 1; n <= 3; n++) Option(this.style, n.ToString(), "Heading " + n.ToString());
+            for (var n = 1; n <= 3; n++) Option(this.style, n.ToString(), "Heading " + n);
             this.style.Bind("change", this.styleChange);
             this.Gap();
 

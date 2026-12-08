@@ -49,11 +49,11 @@ namespace Editor.Tests.Shared
             try
             {
                 var verdict = Run(seed, steps, reach, null).Verdict();
-                return verdict == null ? null : "order law, seed " + seed.ToString() + ": " + verdict;
+                return verdict == null ? null : "order law, seed " + seed + ": " + verdict;
             }
             catch (Exception error)
             {
-                return "order law, seed " + seed.ToString() + ": " + error.Message;
+                return "order law, seed " + seed + ": " + error.Message;
             }
         }
 
@@ -75,7 +75,7 @@ namespace Editor.Tests.Shared
             var dump = DocDump.Write(Run(seed, 100, Whole, null).Authority.Doc);
             var hash = 0;
             for (var i = 0; i < dump.Length; i++) hash = (hash << 5) ^ ((hash >> 27) & 31) ^ dump[i];
-            return dump.Length.ToString() + ":" + (hash & 0x7FFFFFFF).ToString();
+            return dump.Length + ":" + (hash & 0x7FFFFFFF);
         }
 
         /// <summary>
@@ -121,11 +121,11 @@ namespace Editor.Tests.Shared
                     verdict = Left(relay, text, "brought all of it back and took it back again");
                 }
 
-                return verdict == null ? null : "undo law, seed " + seed.ToString() + ": " + verdict;
+                return verdict == null ? null : "undo law, seed " + seed + ": " + verdict;
             }
             catch (Exception error)
             {
-                return "undo law, seed " + seed.ToString() + ": " + error.Message;
+                return "undo law, seed " + seed + ": " + error.Message;
             }
         }
 
@@ -149,7 +149,7 @@ namespace Editor.Tests.Shared
                 var reader = relay.Seats[rng.Next(seats)];
                 reader.Hold = true;
                 var ids = new List<Ids>();
-                for (var i = 0; i < seats; i++) ids.Add(new Ids("f" + i.ToString()));
+                for (var i = 0; i < seats; i++) ids.Add(new Ids("f" + i));
 
                 for (var step = 0; step < 100; step++)
                 {
@@ -169,12 +169,12 @@ namespace Editor.Tests.Shared
                     else if (roll < 11)
                     {
                         reader.Hold = rng.Next(2) == 0;
-                        if (!reader.Hold && reader.Held != 0) return "hold law, seed " + seed.ToString() + ", step " + step.ToString() + ": seat " + reader.Seat + " holds " + reader.Held.ToString() + " ops after its hold was switched off";
+                        if (!reader.Hold && reader.Held != 0) return "hold law, seed " + seed + ", step " + step + ": seat " + reader.Seat + " holds " + reader.Held + " ops after its hold was switched off";
                     }
                     else
                     {
                         reader.Read(Markdown.Format);
-                        if (reader.Held != 0) return "hold law, seed " + seed.ToString() + ", step " + step.ToString() + ": seat " + reader.Seat + " holds " + reader.Held.ToString() + " ops after a Read";
+                        if (reader.Held != 0) return "hold law, seed " + seed + ", step " + step + ": seat " + reader.Seat + " holds " + reader.Held + " ops after a Read";
                     }
                 }
 
@@ -182,11 +182,11 @@ namespace Editor.Tests.Shared
                 reader.Read(Markdown.Format);
                 relay.Drain(); // A Read can now send a correction (D5-1).
                 var verdict = relay.Verdict();
-                return verdict == null ? null : "hold law, seed " + seed.ToString() + ": " + verdict;
+                return verdict == null ? null : "hold law, seed " + seed + ": " + verdict;
             }
             catch (Exception error)
             {
-                return "hold law, seed " + seed.ToString() + ": " + error.Message;
+                return "hold law, seed " + seed + ": " + error.Message;
             }
         }
 
@@ -207,20 +207,20 @@ namespace Editor.Tests.Shared
                     var ops = RawOps(doc, rng.Next(6) == 0 ? Owned(doc, rng) : Doc.Body, rng, ids, relay.Specs, "k", Whole, 0);
                     var before = Visible(doc, relay.Specs);
                     var inverses = new List<List<Op>>();
-                    for (var i = 0; i < ops.Count; i++) inverses.Add(ops[i].Apply(doc, relay.Specs, "law.u." + round.ToString()));
+                    for (var i = 0; i < ops.Count; i++) inverses.Add(ops[i].Apply(doc, relay.Specs, "law.u." + round));
                     for (var i = inverses.Count - 1; i >= 0; i--)
                     {
                         for (var k = 0; k < inverses[i].Count; k++) inverses[i][k].Apply(doc, relay.Specs, null);
                     }
 
-                    if (Visible(doc, relay.Specs) != before) return "op law, seed " + seed.ToString() + ", round " + round.ToString() + ": " + ops[0].Describe() + " and its inverse changed what shows";
+                    if (Visible(doc, relay.Specs) != before) return "op law, seed " + seed + ", round " + round + ": " + ops[0].Describe() + " and its inverse changed what shows";
                 }
 
                 return null;
             }
             catch (Exception error)
             {
-                return "op law, seed " + seed.ToString() + ": " + error.Message;
+                return "op law, seed " + seed + ": " + error.Message;
             }
         }
 
@@ -244,14 +244,14 @@ namespace Editor.Tests.Shared
                     var a = Draws(doc, rng, ids, specs, "a");
                     var b = Draws(doc, rng, ids, specs, "b");
                     var verdict = Crossed(doc, a, b, specs) ?? Crossed(doc, b, a, specs);
-                    if (verdict != null) return "crossing law, seed " + seed.ToString() + ", pair " + pair.ToString() + ": " + verdict;
+                    if (verdict != null) return "crossing law, seed " + seed + ", pair " + pair + ": " + verdict;
                 }
 
                 return null;
             }
             catch (Exception error)
             {
-                return "crossing law, seed " + seed.ToString() + ", pair " + pair.ToString() + ": " + error.Message;
+                return "crossing law, seed " + seed + ", pair " + pair + ": " + error.Message;
             }
         }
 
@@ -272,7 +272,7 @@ namespace Editor.Tests.Shared
             if (ready != null) ready(relay);
             var holds = rng.Next(3) == 0 ? rng.Next(seats) : -1;
             var ids = new List<Ids>();
-            for (var i = 0; i < seats; i++) ids.Add(new Ids("f" + i.ToString()));
+            for (var i = 0; i < seats; i++) ids.Add(new Ids("f" + i));
 
             for (var step = 0; step < steps; step++)
             {

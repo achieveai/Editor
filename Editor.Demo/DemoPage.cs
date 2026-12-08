@@ -219,7 +219,7 @@ namespace Editor.Demo
             while (head < was.Length && head < saved.Length && was[head] == saved[head]) head++;
             var tail = 0;
             while (tail < was.Length - head && tail < saved.Length - head && was[was.Length - 1 - tail] == saved[saved.Length - 1 - tail]) tail++;
-            var diff = head == was.Length && head == saved.Length ? "Save writes the file back byte for byte." : "@@ line " + (head + 1).ToString() + " @@";
+            var diff = head == was.Length && head == saved.Length ? "Save writes the file back byte for byte." : "@@ line " + (head + 1) + " @@";
             for (var i = head; i < was.Length - tail; i++) diff += "\n- " + was[i];
             for (var i = head; i < saved.Length - tail; i++) diff += "\n+ " + saved[i];
             this.saveDiff.TextContent = diff;
@@ -352,7 +352,7 @@ namespace Editor.Demo
         {
             this.delay = milliseconds;
             this.wire.Delay = milliseconds;
-            this.log.Add("wire", "delay", milliseconds.ToString() + " ms each way, for messages sent from now on");
+            this.log.Add("wire", "delay", milliseconds + " ms each way, for messages sent from now on");
             this.Refresh();
         }
 
@@ -394,20 +394,20 @@ namespace Editor.Demo
             var truth = DocDump.Write(this.authority.Doc);
             this.authorityVersion.TextContent = this.authority.Version.ToString();
             this.authorityDump.TextContent = truth;
-            this.delayShown.TextContent = this.delay.ToString() + " ms each way";
+            this.delayShown.TextContent = this.delay + " ms each way";
 
             // Seat L first, so a seat with an editor that differs is the one named. While L holds
             // ops it lacks them on purpose, so it is left out and the badge says so.
             var verdict = "agree";
             var llmDump = this.console.Show(this.llm, this.llmLink);
-            if (this.llm.Held == 0 && llmDump != truth) verdict = "DIFF seat " + LlmConsole.Seat + " line " + FirstDiff(llmDump, truth).ToString();
+            if (this.llm.Held == 0 && llmDump != truth) verdict = "DIFF seat " + LlmConsole.Seat + " line " + FirstDiff(llmDump, truth);
             for (var i = Seats.Length - 1; i >= 0; i--)
             {
                 var dump = this.panels[i].Show(this.sessions[i], this.links[i]);
-                if (dump != truth) verdict = "DIFF seat " + Seats[i] + " line " + FirstDiff(dump, truth).ToString();
+                if (dump != truth) verdict = "DIFF seat " + Seats[i] + " line " + FirstDiff(dump, truth);
             }
 
-            var holds = this.llm.Held == 0 ? "" : " (" + LlmConsole.Seat + " holds " + this.llm.Held.ToString() + " ops)";
+            var holds = this.llm.Held == 0 ? "" : " (" + LlmConsole.Seat + " holds " + this.llm.Held + " ops)";
             Html.Verdict(this.agree, verdict == "agree", verdict + holds);
         }
 

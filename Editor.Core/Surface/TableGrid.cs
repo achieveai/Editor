@@ -423,7 +423,7 @@ namespace Editor.Core.Surface
         public static string Shape(string source)
         {
             var rows = source.Split('\n');
-            return rows.Length.ToString() + "x" + rows[0].Split('\t').Length.ToString();
+            return rows.Length + "x" + rows[0].Split('\t').Length;
         }
 
         /// <summary>The text of the cell at a row and a column, counted among those that show.</summary>

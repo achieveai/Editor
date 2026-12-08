@@ -345,7 +345,7 @@ namespace Editor.Control.View
             var parts = kind == "col" ? this.grid.Cols : this.grid.Rows;
             for (var i = 0; i <= parts.Count; i++)
             {
-                var add = this.layer.QuerySelector("[data-test=table-add-" + kind + "][data-at=\"" + i.ToString() + "\"]");
+                var add = this.layer.QuerySelector("[data-test=table-add-" + kind + "][data-at=\"" + i + "\"]");
                 if (add != null) lane.Add(add);
                 var bar = i < parts.Count ? this.BarOf(kind, parts[i]) : null;
                 if (bar != null) lane.Add(bar);
@@ -509,7 +509,7 @@ namespace Editor.Control.View
                 var bar = this.Add("button", "ed-tt-bar ed-tt-col", "table-col-menu", this.xs[c] + 1, top - Bar - 2, this.xs[c + 1] - this.xs[c] - 2, Bar);
                 bar.SetAttribute("data-col", this.grid.Cols[c]);
                 bar.SetAttribute("title", "Column: insert, delete, width");
-                bar.SetAttribute("aria-label", "Column " + (c + 1).ToString() + " menu");
+                bar.SetAttribute("aria-label", "Column " + (c + 1) + " menu");
                 bar.SetAttribute("aria-haspopup", "menu");
                 if (this.grid.Struck.IndexOf(this.grid.Cols[c]) >= 0) bar.SetAttribute("data-struck", "true");
                 var size = this.Add("div", "ed-tt-resize ed-tt-col-resize", "table-col-resize", this.xs[c + 1] - 4, top, 8, this.ys[rows] - top);
@@ -522,7 +522,7 @@ namespace Editor.Control.View
                 var bar = this.Add("button", "ed-tt-bar ed-tt-row", "table-row-menu", left - Bar - 2, this.ys[r] + 1, Bar, this.ys[r + 1] - this.ys[r] - 2);
                 bar.SetAttribute("data-row", this.grid.Rows[r]);
                 bar.SetAttribute("title", "Row: insert, delete, height");
-                bar.SetAttribute("aria-label", "Row " + (r + 1).ToString() + " menu");
+                bar.SetAttribute("aria-label", "Row " + (r + 1) + " menu");
                 bar.SetAttribute("aria-haspopup", "menu");
                 if (this.grid.Struck.IndexOf(this.grid.Rows[r]) >= 0) bar.SetAttribute("data-struck", "true");
                 var size = this.Add("div", "ed-tt-resize ed-tt-row-resize", "table-row-resize", left, this.ys[r + 1] - 4, this.xs[cols] - left, 8);
@@ -628,10 +628,10 @@ namespace Editor.Control.View
         {
             element.Style.Position = "fixed";
             element.Style.BoxSizing = "border-box";
-            element.Style.Left = Math.Round(left).ToString() + "px";
-            element.Style.Top = Math.Round(top).ToString() + "px";
-            element.Style.Width = Math.Round(Math.Max(width, 1)).ToString() + "px";
-            element.Style.Height = Math.Round(Math.Max(height, 1)).ToString() + "px";
+            element.Style.Left = Math.Round(left) + "px";
+            element.Style.Top = Math.Round(top) + "px";
+            element.Style.Width = Math.Round(Math.Max(width, 1)) + "px";
+            element.Style.Height = Math.Round(Math.Max(height, 1)) + "px";
         }
 
         // A press on a resize handle starts its drag; one on a button keeps the caret where it is.
@@ -778,14 +778,14 @@ namespace Editor.Control.View
         private static string Share(double value)
         {
             var rounded = Math.Max(1, Math.Round(value * 100)) / 100;
-            return TableGrid.Size(rounded.ToString() + "*");
+            return TableGrid.Size(rounded + "*");
         }
 
         // A fixed size of a measured or dragged length, held to what a size may be (1 to 9999 px),
         // as the typed number is (TableGrid.Size): outside it, the size would read back as auto.
         private static string Px(double value)
         {
-            return Math.Min(9999, Math.Max(1, Math.Round(value))).ToString() + "px";
+            return Math.Min(9999, Math.Max(1, Math.Round(value))) + "px";
         }
 
         private void SetSize(string id, string size)
@@ -1121,8 +1121,8 @@ namespace Editor.Control.View
             var left = Math.Max(4, Math.Min(at.Left, Window.Instance.InnerWidth - own.Width - 4));
             var top = at.Bottom + own.Height + 4 > Window.Instance.InnerHeight ? Math.Max(4, at.Top - own.Height - 4) : at.Bottom + 4;
             this.menu.Style.Position = "fixed";
-            this.menu.Style.Left = Math.Round(left).ToString() + "px";
-            this.menu.Style.Top = Math.Round(top).ToString() + "px";
+            this.menu.Style.Left = Math.Round(left) + "px";
+            this.menu.Style.Top = Math.Round(top) + "px";
         }
     }
 }

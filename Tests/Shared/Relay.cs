@@ -100,7 +100,7 @@ namespace Editor.Tests.Shared
         // A method of its own, like Deliver and Ack below, so each message closes over its own seat.
         private void Join(int index)
         {
-            var seat = new Session("ABCD".Substring(index, 1), "user-" + (index < 2 ? 0 : index).ToString(),this.Authority.Doc.Clone(), this.Authority.Version, this.Specs);
+            var seat = new Session("ABCD".Substring(index, 1), "user-" + (index < 2 ? 0 : index),this.Authority.Doc.Clone(), this.Authority.Version, this.Specs);
             var queue = new List<Action>();
             this.Seats.Add(seat);
             this.up.Add(queue);

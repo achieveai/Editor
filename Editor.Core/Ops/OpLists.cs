@@ -24,8 +24,8 @@ namespace Editor.Core.Ops
         // without end. Either shows as this error, naming the two list sizes, not as a hang.
         private static List<Op> Cross(List<Op> first, List<Op> later, List<Op> laterOut, SpecTable specs, int depth)
         {
-            var sizes = first.Count.ToString() + " ops over " + later.Count.ToString();
-            if (depth > 64) throw new NotSupportedException("Cross did not settle: " + sizes + ", 64 deep.");
+            var sizes = first.Count + " ops over " + later.Count;
+            if (depth > 64) throw new InvalidOperationException("Cross did not settle: " + sizes + ", 64 deep.");
 
             var given = laterOut.Count;
             var result = new List<Op>();
@@ -56,7 +56,7 @@ namespace Editor.Core.Ops
             }
 
             var made = result.Count + laterOut.Count - given;
-            if (made > 8 * (first.Count + later.Count) + 8) throw new NotSupportedException("Cross did not settle: " + sizes + " gave " + made.ToString() + ".");
+            if (made > 8 * (first.Count + later.Count) + 8) throw new InvalidOperationException("Cross did not settle: " + sizes + " gave " + made + ".");
             return result;
         }
 

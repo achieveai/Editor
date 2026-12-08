@@ -106,7 +106,7 @@ namespace Editor.UnitTests
             TestDom.Move(mounted.Surface.QuerySelector("[data-link]").FirstChild, 1);
             TestDom.Click(mounted.Bar.QuerySelector("[data-test=toolbar-link]"));
             assert.Equal(input.Value, "https://a.example", "the box opens on the link at the caret");
-            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), "8..8", "the selection is a caret inside the link");
+            assert.Equal(seat.Selection.From + ".." + seat.Selection.To, "8..8", "the selection is a caret inside the link");
             input.Value = "https://ignored.example";
 
             TestDom.Click(mounted.Bar.QuerySelector("[data-test=toolbar-link-remove]"));
@@ -202,7 +202,7 @@ namespace Editor.UnitTests
         {
             var items = seat.Doc.Open(Doc.Body).Items;
             var linked = "";
-            for (var i = 0; i < items.Count; i++) if (items[i].Props.Get(SpecTable.Link) != null) linked += " " + i.ToString();
+            for (var i = 0; i < items.Count; i++) if (items[i].Props.Get(SpecTable.Link) != null) linked += " " + i;
             return linked;
         }
 

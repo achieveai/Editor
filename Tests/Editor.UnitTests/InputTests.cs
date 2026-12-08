@@ -454,11 +454,11 @@ namespace Editor.UnitTests
             assert.IsFalse(seat.Hold, "the composition ended");
             assert.Equal(sent, 0, "a composition that commits nothing sends nothing");
             assert.Equal(Paragraphs(seat), "One|Two", "both paragraphs are as they were");
-            assert.Equal(seat.UndoDepth.ToString() + " " + seat.RedoDepth.ToString(), "0 0", "and it leaves no edit to undo or redo");
+            assert.Equal(seat.UndoDepth + " " + seat.RedoDepth, "0 0", "and it leaves no edit to undo or redo");
 
             // PR #229 review (thread at InputRouter.cs:342): the cancel dropped the selection, so the
             // next composition typed at the caret and replaced nothing. It is put back, as the user sees it.
-            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), "2..7", "the selection is as it was");
+            assert.Equal(seat.Selection.From + ".." + seat.Selection.To, "2..7", "the selection is as it was");
             assert.IsTrue(selection.AnchorNode == surface.ChildNodes[0].FirstChild.FirstChild && selection.AnchorOffset == 1 && selection.FocusNode == surface.ChildNodes[1].FirstChild.FirstChild && selection.FocusOffset == 2, "and the browser shows it");
             TestDom.Compose(surface, "compositionstart", "");
             var text = surface.ChildNodes[0].FirstChild.FirstChild;
@@ -499,7 +499,7 @@ namespace Editor.UnitTests
             seat.Outgoing -= count;
             assert.IsFalse(seat.Hold, "the composition ended");
             assert.Equal(Layout.Save(file, seat.Doc, seat.Specs), file, "the file is unchanged: the block stays and the text is not typed");
-            assert.Equal(sent.ToString() + " " + seat.UndoDepth.ToString(), "0 " + depth.ToString(), "nothing is sent and no undo step is made");
+            assert.Equal(sent + " " + seat.UndoDepth, "0 " + depth, "nothing is sent and no undo step is made");
             assert.Equal(stage.Note, Commands.LockedSelection, "and the page is told why, as for a key");
             assert.Equal(surface.ChildNodes[0].TextContent, "Before", "the paragraph is drawn without the refused text");
             assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
@@ -564,7 +564,7 @@ namespace Editor.UnitTests
             assert.IsFalse(seat.Hold, "the composition ended");
             assert.Equal(surface.ChildNodes.Length, 1, "one paragraph is drawn");
             assert.Equal(Paragraphs(seat), "Oxo", "the committed text replaces the selection");
-            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), "3..3", "the caret is after the text");
+            assert.Equal(seat.Selection.From + ".." + seat.Selection.To, "3..3", "the caret is after the text");
 
             assert.IsTrue(TestDom.KeyCtrl(surface, "z"), "Ctrl+Z is the editor's");
             assert.Equal(Paragraphs(seat), "One|Two", "one undo takes the replacement back");
@@ -597,7 +597,7 @@ namespace Editor.UnitTests
             Select(relay.Seats[1], 8, 8);
             relay.Seats[1].Execute(Commands.Type("Z"));
             relay.Drain();
-            assert.Equal(seat.Held.ToString() + " " + Paragraphs(seat), "0 One|TwoZ", "the other seat's edit comes in");
+            assert.Equal(seat.Held + " " + Paragraphs(seat), "0 One|TwoZ", "the other seat's edit comes in");
 
             var text = surface.ChildNodes[0].FirstChild.FirstChild;
             TestDom.Caret(text, 3);
@@ -647,7 +647,7 @@ namespace Editor.UnitTests
                 if (round == 0) TestDom.Compose(surface, "compositionend", "x");
                 else TestDom.Blur(surface);
                 relay.Drain();
-                assert.Equal(seat.Held.ToString() + " " + (seat.Hold ? "held" : "free"), "0 free", ends[round] + " ends the composition and takes the held edit in");
+                assert.Equal(seat.Held + " " + (seat.Hold ? "held" : "free"), "0 free", ends[round] + " ends the composition and takes the held edit in");
                 assert.Equal(ParaText.Text(seat.Doc.Open(Doc.Body), 0, seat.Specs), expected[round], ends[round] + ": the composed letter and the other seat's are both in");
                 assert.Equal(surface.TextContent, expected[round], ends[round] + ": and drawn");
             }

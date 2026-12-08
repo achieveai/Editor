@@ -1,25 +1,13 @@
 namespace Editor.Core.Model
 {
     /// <summary>
-    /// Strings by UTF-16 unit, the same on both runtimes. On .NET, string.Compare and
-    /// string.IndexOf(string) go by culture (a soft hyphen is passed over), and Trim takes U+0085
-    /// and U+00A0; a browser compares and searches unit by unit, and its trim takes U+00A0 and
-    /// U+FEFF. Core compares, searches and trims with these.
+    /// Strings by UTF-16 unit, the same on both runtimes. On .NET, string.IndexOf(string) goes by
+    /// culture (a soft hyphen is passed over), and Trim takes U+0085 and U+00A0; a browser searches
+    /// unit by unit, and its trim takes U+00A0 and U+FEFF. Core searches and trims with these, and
+    /// compares with string.CompareOrdinal, which goes by unit on both.
     /// </summary>
     public static class Ordinal
     {
-        public static int Compare(string a, string b)
-        {
-            var shared = a.Length < b.Length ? a.Length : b.Length;
-            for (var i = 0; i < shared; i++)
-            {
-                var d = a[i] - b[i];
-                if (d != 0) return d;
-            }
-
-            return a.Length - b.Length;
-        }
-
         /// <summary>True when <paramref name="find"/> starts at <paramref name="at"/>.</summary>
         public static bool At(string text, string find, int at)
         {
