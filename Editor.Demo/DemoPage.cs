@@ -206,10 +206,13 @@ namespace Editor.Demo
                 return;
             }
 
+            // Save answers null for a file over the size limit too, and keeps no layout for a result over it.
             var text = Layout.Save(this.fileText, this.authority.Doc, this.sessions[0].Specs);
-            if (text == null)
+            if (text == null || Layout.Over(text))
             {
-                this.saveDiff.TextContent = "Save refused: the file's own layout cannot hold this edit without changing a block nobody edited. Nothing would be written.";
+                this.saveDiff.TextContent = Layout.Over(this.fileText) || text != null
+                    ? "Save refused: the " + (text == null ? "file is" : "saved file would be") + " over the size limit (" + Layout.MaxChars.ToString() + " characters or " + Layout.MaxLines.ToString() + " lines). Nothing would be written."
+                    : "Save refused: the file's own layout cannot hold this edit without changing a block nobody edited. Nothing would be written.";
                 return;
             }
 

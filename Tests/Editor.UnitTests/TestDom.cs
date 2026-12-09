@@ -84,6 +84,13 @@ namespace Editor.UnitTests
         [Script(@"var kept = target.dispatchEvent(new @:KeyboardEvent('keydown', { key: key, bubbles: true, cancelable: true })); if (kept) @:window.getSelection().setBaseAndExtent(node, offset, node, offset); @:document.dispatchEvent(new @:Event('selectionchange')); return !kept;")]
         public static extern bool Arrow(Element target, string key, Node node, int offset);
 
+        /// <summary>
+        /// Presses an arrow key as <see cref="Arrow"/> does, but the page hears no selectionchange yet: the next key
+        /// comes first, as input can run ahead of that task. True when a listener stopped the key.
+        /// </summary>
+        [Script(@"var kept = target.dispatchEvent(new @:KeyboardEvent('keydown', { key: key, bubbles: true, cancelable: true })); if (kept) @:window.getSelection().setBaseAndExtent(node, offset, node, offset); return !kept;")]
+        public static extern bool ArrowLate(Element target, string key, Node node, int offset);
+
         /// <summary>Sends a keydown with Ctrl held, as Ctrl+Z. True when a listener stopped it.</summary>
         [Script(@"return !target.dispatchEvent(new @:KeyboardEvent('keydown', { key: key, ctrlKey: true, bubbles: true, cancelable: true }));")]
         public static extern bool KeyCtrl(Element target, string key);

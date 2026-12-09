@@ -258,16 +258,22 @@ namespace Editor.Control.View
             this.keySel = null;
         }
 
-        // Alt+F10 in a cell, or on a picked table, takes the focus to the table's tools.
+        // Alt+F10 in a cell, or on a picked table, takes the focus to the table's tools. The cell is where the caret is
+        // once the browser's selection is read in (Sync), not the key's target: InputRouter hears the key first and
+        // settles an ArrowUp or ArrowDown whose selectionchange has not come yet, which can move the caret out of the
+        // cell the focus still names (as CellInput); and Sync clamps a selection whose selectionchange has not come yet
+        // either, from one cell into another to a caret at its anchor, from the body into a cell to the body, which
+        // opens no tools (PR #249 review).
         private void OnHostKeys(Element element, ElementEvent evt)
         {
             if (evt.Key != "F10" || !evt.AltKey || evt.CtrlKey || evt.MetaKey || evt.ShiftKey) return;
-            var cell = this.view.CellOf(evt.Target);
+            this.router.Sync();
+            var focus = DomShims.Selection().FocusNode;
+            var cell = focus == null ? null : this.view.CellOf(focus);
             var island = cell != null ? cell.Closest("[data-test=object]") : this.surface.QuerySelector("[data-test=object][data-type=\"" + TableGrid.Type + "\"][data-picked]");
             if (island == null) return;
 
             evt.PreventDefault();
-            this.router.Sync();
             this.CloseMenu();
             this.keyTable = island.GetAttribute("data-id");
             this.keyRow = cell == null ? null : cell.GetAttribute("data-row");

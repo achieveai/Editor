@@ -49,16 +49,38 @@ namespace Editor.Core.Model
 
     /// <summary>
     /// A text built piece by piece. On .NET each += copies the whole string, so a long text costs
-    /// the square of its length (seconds for a 60 KB file on the silo); this copies it once per
-    /// 256 units. Browsers join strings without the copy.
+    /// the square of its length (seconds for a 60 KB file on the silo); this keeps pieces of 256
+    /// units or more and joins them in pairs, so each unit is copied about log2(pieces) times.
+    /// Browsers join strings without the copy.
     /// </summary>
     public sealed class Chunks
     {
-        private string done = "";
+        private readonly System.Collections.Generic.List<string> pieces = new System.Collections.Generic.List<string>();
         private string part = "";
 
-        public string Text { get { return this.done + this.part; } }
+        public string Text
+        {
+            get
+            {
+                if (this.part.Length > 0) this.pieces.Add(this.part);
+                this.part = "";
+                var parts = this.pieces;
+                while (parts.Count > 1)
+                {
+                    var pairs = new System.Collections.Generic.List<string>();
+                    for (var i = 0; i < parts.Count; i += 2) pairs.Add(i + 1 < parts.Count ? parts[i] + parts[i + 1] : parts[i]);
+                    parts = pairs;
+                }
 
-        public void Add(string text) { this.part += text; if (this.part.Length < 256) return; this.done += this.part; this.part = ""; }
+                var text = parts.Count == 0 ? "" : parts[0];
+                this.pieces.Clear();
+                if (text.Length > 0) this.pieces.Add(text);
+                return text;
+            }
+        }
+
+        public void Add(string text) { this.part += text; if (this.part.Length < 256) return; this.pieces.Add(this.part); this.part = ""; }
+
+        public void Clear() { this.pieces.Clear(); this.part = ""; }
     }
 }

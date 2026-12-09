@@ -51,6 +51,10 @@ namespace Editor.Control.Input
         // for none. Nothing deletes it until the composition commits text (End).
         private Sel replacing;
 
+        // "ArrowUp" or "ArrowDown" pressed at a caret in the body, until the move it makes is read
+        // (CrossTable); null for none.
+        private string vertical;
+
         public InputRouter(Element surface, EditorView view, Session session)
         {
             this.surface = surface;
@@ -71,6 +75,7 @@ namespace Editor.Control.Input
             // the browser would put the caret after it.
             this.mouseDown = (element, evt) =>
             {
+                this.vertical = null;
                 this.Commit();
                 if (this.view.Pick(evt.Target)) evt.PreventDefault();
             };
@@ -257,7 +262,12 @@ namespace Editor.Control.Input
         // run. Run and Replay end a composition first.
         private void OnKeyDown(Element element, ElementEvent evt)
         {
+            // A key read before the selectionchange of an armed ArrowUp or ArrowDown (input can run ahead of that task)
+            // settles the move first, as the selectionchange would: a letter never types in the cell it landed in.
+            if (this.vertical != null) this.OnSelectionChange(null);
+            this.vertical = null;
             if (this.StepOverTable(evt)) return;
+            if (this.ArmVertical(evt)) return;
 
             var key = evt.CtrlKey || evt.MetaKey ? evt.Key.ToLowerCase() : "";
             var mark = key == "b" ? SpecTable.Bold : key == "i" ? SpecTable.Italic : key == "u" ? SpecTable.Underline
@@ -298,11 +308,63 @@ namespace Editor.Control.Input
             return true;
         }
 
+        // ArrowUp or ArrowDown at a caret in the body: the browser moves a line, and from the line
+        // beside a table Chromium puts the caret into one of its cells, an editing host of its own,
+        // where the next letter would type. The browser still makes the move, as a line of a wrapped
+        // paragraph is only known to it; CrossTable reads where it went.
+        private bool ArmVertical(ElementEvent evt)
+        {
+            if (evt.Key != "ArrowUp" && evt.Key != "ArrowDown") return false;
+            if (evt.ShiftKey || evt.CtrlKey || evt.MetaKey || evt.AltKey || evt.KeyCode == 229 || this.composing) return false;
+
+            this.Settle();
+            var sel = this.session.Selection;
+            if (!this.view.OwnsSelection() || sel.Path != Doc.Body || sel.From != sel.To) return false;
+            this.vertical = evt.Key;
+            return true;
+        }
+
+        // The move of an armed ArrowUp or ArrowDown that landed in a cell of a body table crosses the
+        // table instead: down to the start of the next visible paragraph, up to the end of the one
+        // before (beside the table when there is none). Paragraphs by their visible breaks
+        // (ParaText.Starts): hidden text after the table (it replaced a paragraph's text) or a hidden
+        // break (an Enter undone) would otherwise hold the caret in the table's paragraph, where a
+        // letter makes a new one. True when it moved the caret.
+        private bool CrossTable()
+        {
+            var down = this.vertical == "ArrowDown";
+            this.vertical = null;
+            var focus = DomShims.Selection().FocusNode;
+            var cell = focus == null ? null : this.view.CellOf(focus);
+            if (cell == null) return false;
+
+            var flow = this.session.Doc.Open(Doc.Body);
+            var items = flow.Items;
+            var table = -1;
+            for (var i = 0; i < items.Count && table < 0; i++)
+            {
+                if (items[i].Kind == ItemKind.Object && this.view.TablePath(cell) == Doc.Body + "/" + items[i].Id) table = i;
+            }
+
+            if (table < 0) return false;
+
+            var starts = ParaText.Starts(flow, this.session.Specs);
+            var own = ParaText.IndexAt(starts, table);
+            var at = table;
+            if (down && own + 1 < starts.Count) at = starts[own + 1] + 1;
+            else if (down) at = table + 1;
+            else if (own > 0) at = starts[own];
+            this.session.Select(Sel.Caret(Doc.Body, at));
+            this.view.ShowSelection();
+            return true;
+        }
+
         private void OnSelectionChange(ElementEvent evt)
         {
-            // A real move clears the last command's note: it spoke of the selection that was.
+            // A real move clears the last command's note: it spoke of the selection that was. A move
+            // CrossTable redirected is one too.
             var was = this.session.Selection;
-            this.Settle(false);
+            if (this.vertical == null || this.composing || !this.CrossTable()) this.Settle(false);
             if (this.session.Status.Length == 0 || this.session.Selection.SameAs(was)) return;
             this.session.Status = "";
             this.Note();
@@ -469,7 +531,14 @@ namespace Editor.Control.Input
         public void Sync()
         {
             this.Commit();
+            var was = this.session.Selection;
             this.Settle();
+
+            // A move read in here clears the last note, as OnSelectionChange does: its selectionchange,
+            // coming after, sees no move (PR #249 review).
+            if (this.session.Status.Length == 0 || this.session.Selection.SameAs(was)) return;
+            this.session.Status = "";
+            this.Note();
         }
 
         // The command that does what the browser was about to do. Null when there is none yet.

@@ -142,6 +142,39 @@ namespace Editor.Core.NetTests
                 room.Committed);
         }
 
+        // Gap left after PR #229: Link dropped only tabs and line breaks from a pasted address, so
+        // another C0 control character or DEL inside it was stored, and the Markdown link it wrote
+        // did not read back as itself. Fails if Link keeps any C0 control character or DEL.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void Link_drops_every_control_character_from_the_address()
+        {
+            var room = new Room(Seed);
+            var seat = room.At("A");
+
+            room.Selects("A", 7, 10);
+            seat.Execute(Commands.Link("https://example.test/a\u0001b\u001Fc\u007Fd\u000Be"));
+
+            Assert.Equal("", seat.Status);
+            Assert.Equal("1..7 -; 7..10 https://example.test/abcde; 10..16 -", room.Runs(SpecTable.Link));
+        }
+
+        // PR #249 review (thread at StatusTests.cs:150): only C0 and DEL go (SpecTable.NoControls); a C1 control such
+        // as U+0085 (NEL) inside the address is kept. Fails if Link strips C1 too.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void Link_keeps_a_C1_control_character_in_the_address()
+        {
+            var room = new Room(Seed);
+            var seat = room.At("A");
+
+            room.Selects("A", 7, 10);
+            seat.Execute(Commands.Link("https://example.test/a\u0085b"));
+
+            Assert.Equal("", seat.Status);
+            Assert.Equal("1..7 -; 7..10 https://example.test/a\u0085b; 10..16 -", room.Runs(SpecTable.Link));
+        }
+
         // Link stores the address without the ASCII white space around it, the
         // string SafeLink checks. Fails if Link stores the address as typed.
         [Fact]

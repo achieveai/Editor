@@ -299,8 +299,9 @@ namespace Editor.Core.Formats
         // that break (ParaText.Source), so text ahead of it would be lost; in text Markdown writes
         // no control character and no no-break space (every entry of text makes them spaces or
         // drops them); an alt is in the readers' normal form (ParaText.Alt: cleaned, never ""), and
-        // a link holds no tab or line break (the HTML reader drops them, as a browser's URL parser
-        // does), or Markdown writes what reads back otherwise and every later Edit is refused. A
+        // a link holds no control character or DEL (SpecTable.NoControls: Commands.Link and the HTML
+        // reader drop them, the Markdown reader leaves such a link out), or
+        // Markdown writes what reads back otherwise and every later Edit is refused; an image width is one SpecTable.SafeWidth takes, as every command sets. A
         // note's flow is not written as Markdown, and a locked block's keeps its file bytes. Any
         // other flow may start with text: the body's and a cell's -1 line is typed ahead of its
         // hidden first break (ParaText.Starts), and the order-law fuzz lays raw ops ahead of the
@@ -319,7 +320,9 @@ namespace Editor.Core.Formats
                     var alt = item.Props.Get("alt");
                     var link = item.Props.Get(SpecTable.Link);
                     if (alt != null && Surface.ParaText.Alt(alt) != alt) throw new FormatException("Not a document dump: flow " + flow.Path + " holds an alt that is empty or not in the readers' form.");
-                    if (link != null && (link.IndexOf('\t') >= 0 || link.IndexOf('\n') >= 0 || link.IndexOf('\r') >= 0)) throw new FormatException("Not a document dump: flow " + flow.Path + " holds a link with a tab or a line break.");
+                    var width = item.Props.Get("width");
+                    if (link != null && SpecTable.FirstControl(link) >= 0) throw new FormatException("Not a document dump: flow " + flow.Path + " holds a link with a control character.");
+                    if (width != null && !SpecTable.SafeWidth(width)) throw new FormatException("Not a document dump: flow " + flow.Path + " holds an image width that is not a whole number from 1 to 2000.");
                     if (item.Kind != ItemKind.Object) continue;
                     if (ids.Contains(item.Id)) throw new FormatException("Not a document dump: object " + item.Id + " is in it twice.");
                     ids.Add(item.Id);

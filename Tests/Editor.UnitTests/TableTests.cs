@@ -325,6 +325,46 @@ namespace Editor.UnitTests
             stage.Clear();
         }
 
+        // PR #249 review round 5 (thread at TableTools.cs:267): Alt+F10 before the selectionchange of a selection from one
+        // cell into another opens the tools of the anchor's cell, as the clamp leaves a caret there, and Esc puts the caret
+        // back in that cell. One from the body's text into a cell is clamped to the body, up to the table's far edge, so it
+        // holds the table: Alt+F10 opens the table's corner, as it does after the selectionchange. Fails if Alt+F10 reads
+        // the cell before the selection is read in (the focus's cell's tools in both cases).
+        [Test]
+        public static void Alt_F10_on_a_selection_into_another_cell_opens_the_anchors_tools(Assert assert)
+        {
+            var seat = new Relay("Hello", 1).Seats[0];
+            seat.Select(Sel.Caret(Doc.Body, 6));
+            seat.Execute(Commands.Table(2, 2));
+            var stage = new Stage();
+            var surface = stage.Mount(seat);
+            Typed(CellAt(surface, "A.2", "A.4"), "ab");
+            Typed(CellAt(surface, "A.2", "A.5"), "cd");
+            var first = CellAt(surface, "A.2", "A.4");
+            var second = CellAt(surface, "A.2", "A.5");
+
+            TestDom.Span(TextIn(first), 1, TextIn(second), 1);
+            assert.IsTrue(TestDom.KeyAlt(second, "F10"), "Alt+F10 on a selection across cells is stopped");
+            assert.Equal(Focused(), "table-cell-menu A.2/A.4", "and focuses the anchor's cell's button");
+            Keyed("Escape");
+            assert.Equal(CaretAt(), "A.2/A.4@1", "Esc puts the caret back at the anchor");
+
+            for (var settled = 0; settled < 2; settled++)
+            {
+                DomShims.FocusStill(surface);
+                TestDom.Span(surface.FirstChild.FirstChild.FirstChild, 2, TextIn(first), 1);
+                if (settled == 1) TestDom.SelectionChange();
+                var label = settled == 1 ? "after its selectionchange" : "before its selectionchange";
+                assert.IsTrue(TestDom.KeyAlt(surface, "F10"), "Alt+F10 on a selection from the body into a cell is stopped " + label);
+                assert.Equal(Focused(), "table-menu", "and focuses the corner of the table the clamped selection holds, " + label);
+                assert.Equal(seat.Selection.Path + " " + seat.Selection.From + ".." + seat.Selection.To, Doc.Body + " 3..8", "the selection is the body's, up to the table's far edge, " + label);
+                Keyed("Escape");
+            }
+
+            assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
+            stage.Clear();
+        }
+
         // The same review: no key added a column. From the cell's button Up reaches its column's
         // bar, Right the + after it, Enter inserts there and the focus stays on that +; End goes to
         // the last +, Space appends one; Esc in a menu goes back to its bar, and Esc in the tools

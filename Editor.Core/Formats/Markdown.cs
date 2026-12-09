@@ -30,6 +30,12 @@ namespace Editor.Core.Formats
         /// <summary>Each written object, in order, with its source in <see cref="Item.Text"/>: what a Read of the text must give back.</summary>
         public readonly List<Item> Objects;
 
+        /// <summary>How many units the writer copied back to read or put in a marker far behind its end (Line.Joined): a test's measure that Write copies no line back per unit.</summary>
+        internal int Joined;
+
+        /// <summary>How many units Dollars read back from a line's end to find a closing $: a test's measure that it never rescans the rest of the line per $.</summary>
+        internal int Scanned;
+
         public Written(string text, string content, List<int> map, List<int> blocks)
             : this(text, content, map, blocks, new List<string>())
         {
@@ -348,7 +354,7 @@ namespace Editor.Core.Formats
         // span that ends at a \ line break and opens again right after it as one span.
         private static string Spelling(string text)
         {
-            var spelled = "";
+            var spelled = new Chunks();
             for (var i = 0; i < text.Length; i++)
             {
                 var code = text[i] != '`' || (i > 0 && text[i - 1] == '`') ? -1 : Code(text, i);
@@ -357,22 +363,22 @@ namespace Editor.Core.Formats
                     var run = Run(text, i);
                     var held = text.Substring(i + run, code - run - i - run);
                     if (held.Length > 1 && held[0] == ' ' && held[held.Length - 1] == ' ' && Ordinal.Trim(held).Length > 0) held = held.Substring(1, held.Length - 2);
-                    spelled += "\u0001" + held + "\u0002";
+                    spelled.Add("\u0001" + held + "\u0002");
                     i = code - 1;
                     continue;
                 }
 
                 if (text[i] == '\\' && i + 1 < text.Length)
                 {
-                    spelled += text[i + 1] == '_' ? "*" : text.Substring(i, 2);
+                    spelled.Add(text[i + 1] == '_' ? "*" : text.Substring(i, 2));
                     i++;
                     continue;
                 }
 
-                spelled += text[i] == '_' ? "*" : text.Substring(i, 1);
+                spelled.Add(text[i] == '_' ? "*" : text.Substring(i, 1));
             }
 
-            return spelled.Replace("\u0002\\\n\u0001", "\\\n");
+            return spelled.Text.Replace("\u0002\\\n\u0001", "\\\n");
         }
 
         // A block's text with only its layout undone: each soft wrap joined with one space,
@@ -435,7 +441,7 @@ namespace Editor.Core.Formats
         // spaces after it go (the reader drops them).
         private static string Breaks(string text, bool heading)
         {
-            var written = "";
+            var written = new Chunks();
             for (var i = 0; i < text.Length; i++)
             {
                 var code = text[i] != '`' || (i > 0 && text[i - 1] == '`') ? -1 : Code(text, i);
@@ -443,7 +449,7 @@ namespace Editor.Core.Formats
                 if (code >= 0 || (text[i] == '\\' && i + 1 < text.Length) || br == 0)
                 {
                     var to = code >= 0 ? code : text[i] == '\\' && i + 1 < text.Length ? i + 2 : i + 1;
-                    written += text.Substring(i, to - i);
+                    written.Add(text.Substring(i, to - i));
                     i = to - 1;
                     continue;
                 }
@@ -452,11 +458,11 @@ namespace Editor.Core.Formats
                 while (next < text.Length && text[next] == ' ') next++;
                 var tail = true;
                 for (var j = next; tail && j < text.Length; j += Br(text, j) > 0 ? Br(text, j) : 1) tail = Br(text, j) > 0 || text[j] == ' ';
-                written += heading || tail ? "<br>" : "\\\n";
+                written.Add(heading || tail ? "<br>" : "\\\n");
                 i = next - 1;
             }
 
-            return written;
+            return written.Text;
         }
 
         // The length of the <br>, <br/> or <br /> at i of the text; 0 for none.
@@ -713,6 +719,8 @@ namespace Editor.Core.Formats
             var losses = new List<string>();
             var objects = new List<Item>();
             var unclosed = "";
+            var joined = 0;
+            var scanned = new int[1];
             for (var b = 0; b < starts.Count; b++)
             {
                 map.Add(starts[b]);
@@ -724,7 +732,7 @@ namespace Editor.Core.Formats
                 if (shape.Get(SpecTable.Level) != null && !IsList(shape)) Lose(losses, "indent", b + 1);
 
                 // lead: only spaces so far; number: spaces, then digits only (Escaped).
-                var line = "";
+                var line = new Line();
                 var lead = true;
                 var number = false;
                 var open = new List<int>();
@@ -752,6 +760,14 @@ namespace Editor.Core.Formats
                 string closer = null;
                 var ticks = Ticks(flow, starts[b], end, specs);
                 var titled = shape.Get(SpecTable.Heading) != null;
+
+                // apart: a locked block that shares a plain paragraph with text, as another seat's undo
+                // can leave one, is written on lines of its own, with a blank line before it and before
+                // what follows, and a fence it leaves open closed first (shut), so no text lands on a
+                // fence's line or inside it (PR #249 review). A seat's own keys never join text to one
+                // (Commands.Hide). A table or a SMILES there is left out, with a loss line, as before.
+                var after = false;
+                var shut = "";
                 for (var i = starts[b] + 1; i < end; i++)
                 {
                     var item = flow.Items[i];
@@ -759,6 +775,7 @@ namespace Editor.Core.Formats
                     {
                         unit++;
                         var source = doc == null && item.Text != null ? item.Text : item.Type == TableGrid.Type ? TableGrid.Source(doc, flow.Path + "/" + item.Id, specs, Shows) : ParaText.Source(doc, flow.Path, item, specs);
+                        var apart = !alone && plain.Length > 1 && Prefix(shape).Length == 0 && item.Props.Get(SpecTable.Locked) != null;
                         var form = Form(item, source, NextChar(flow, i, end, specs), alone, specs);
                         if (form == null) Lose(losses, item.Type == Equation ? "equation" : item.Type == Note ? "notes" : item.Type, b + 1);
                         if (form == null) continue;
@@ -770,13 +787,18 @@ namespace Editor.Core.Formats
                         // An object is never inside a link's brackets, nor marks a line's start.
                         if (item.Props.Get("width") != null) Lose(losses, "image width", b + 1);
                         if (doc != null && item.Type == TableGrid.Type && TableGrid.Of(doc, flow.Path + "/" + item.Id, specs).Spanned) Lose(losses, "table span", b + 1);
-                        line = Closed(line + (closer ?? ""), open, link);
+                        line.Add(closer ?? "");
+                        Closed(line, open, link);
+                        var top = b == 0 && line.Length == 0;
+                        if ((apart || after) && line.Length > 0) line.Add(shut + "\n\n");
+                        after = apart;
+                        shut = apart ? Unclosed(form, top) : "";
                         closer = null;
                         lead = number = bang = br = false;
                         link = null;
                         if (form[0] == '$') delims.Add(line.Length);
                         if (form[0] == '$') delims.Add(line.Length + form.Length - 1);
-                        line += form;
+                        line.Add(form);
                         map.Add(i);
                         content.Add(ParaText.Island);
                         objects.Add(Item.OfObject(item.Id, item.Type, item.Props, source));
@@ -784,6 +806,10 @@ namespace Editor.Core.Formats
                     }
 
                     if (!ParaText.IsText(item, specs)) continue;
+                    if (after) line.Add(shut + "\n\n");
+                    lead = lead || after;
+                    number = number && !after;
+                    after = false;
 
                     // A line break ends a code span. It is a \ that ends the line, and the text after
                     // it starts a line, so its markers are escaped. In a heading (one line), and when
@@ -795,16 +821,16 @@ namespace Editor.Core.Formats
                         // A mark the text after a \ break does not go on with closes before the break:
                         // its marker at the next line's start closes nothing (and * and a space are a bullet).
                         var tail = Tail(plain, unit);
-                        line += closer ?? "";
+                        line.Add(closer ?? "");
                         var goes = titled || tail;
                         for (var k = open.Count - 1; !goes && k >= 0; k--)
                         {
                             if (Resumes(flow, i, end, specs, MarkKeys[open[k]], link)) continue;
-                            line = Shut(line, open[k]);
+                            Shut(line, open[k]);
                             open.RemoveAt(k);
                         }
 
-                        line += !titled && !tail ? "\\\n" : plain.Length > 1 || Prefix(shape).Length > 0 ? "<br>" : "";
+                        line.Add(!titled && !tail ? "\\\n" : plain.Length > 1 || Prefix(shape).Length > 0 ? "<br>" : "");
                         br = true;
                         closer = null;
                         lead = !titled && !tail;
@@ -818,7 +844,8 @@ namespace Editor.Core.Formats
                     var address = item.Props.Get(SpecTable.Link);
                     if (address != null && !SpecTable.SafeLink(address))
                     {
-                        if (!losses.Contains(Html.LinkLoss(address))) losses.Add(Html.LinkLoss(address));
+                        var loss = Html.LinkLoss(address);
+                        if (!losses.Contains(loss)) losses.Add(loss);
                         address = null;
                     }
 
@@ -841,7 +868,7 @@ namespace Editor.Core.Formats
 
                     if (closer != null && (!coded || !same || address != link))
                     {
-                        line += closer;
+                        line.Add(closer);
                         closer = null;
                     }
 
@@ -849,8 +876,10 @@ namespace Editor.Core.Formats
                     if (address != link)
                     {
                         // A ! just ahead of a link would make it an image.
-                        if (bang && address != null) line = line.Substring(0, line.Length - 1) + "\\!";
-                        line = Closed(line, open, link) + (address != null ? "[" : "");
+                        if (bang && address != null) line.Cut(1);
+                        if (bang && address != null) line.Add("\\!");
+                        Closed(line, open, link);
+                        if (address != null) line.Add("[");
                         link = address;
                     }
 
@@ -860,7 +889,7 @@ namespace Editor.Core.Formats
                     for (var k = open.Count - 1; k >= 0; k--)
                     {
                         if (wants.Contains(open[k])) continue;
-                        line = Shut(line, open[k]);
+                        Shut(line, open[k]);
                         open.RemoveAt(k);
                     }
 
@@ -868,7 +897,7 @@ namespace Editor.Core.Formats
                     for (var k = 0; k < wants.Count; k++) runs.Add(open.Contains(wants[k]) ? -1 : Run(flow, i, end, MarkKeys[wants[k]], specs));
                     for (var next = Outer(wants, runs); next >= 0; next = Outer(wants, runs))
                     {
-                        line = Put(line, line.Length, MarkOpens[wants[next]]);
+                        Put(line, line.Length, MarkOpens[wants[next]]);
                         open.Add(wants[next]);
                         runs[next] = -1;
                     }
@@ -882,7 +911,7 @@ namespace Editor.Core.Formats
                         var fence = "`";
                         while (Ordinal.IndexOf(held, fence, 0) >= 0) fence += "`";
                         var pad = fence.Length > 1 || (held[0] == ' ' && held[held.Length - 1] == ' ' && Ordinal.Trim(held).Length > 0) ? " " : "";
-                        line += fence + pad;
+                        line.Add(fence + pad);
                         closer = pad + fence;
                     }
 
@@ -893,26 +922,32 @@ namespace Editor.Core.Formats
                     // (either would read as a code span's fence), and a _
                     // that could open or close emphasis where it is written (snake_case stays).
                     var tag = item.Text == "<" && (IsTag(plain, unit) >= 0 || Br(plain, unit) > 0);
-                    var tilde = item.Text == "~" && ((line.Length > 0 && line[line.Length - 1] == '~') || (unit + 1 < plain.Length && plain[unit + 1] == '~'));
-                    var tick = item.Text == "`" && (i < ticks || (line.Length > 0 && line[line.Length - 1] == '`' && (line.Length < 2 || line[line.Length - 2] != '\\')));
-                    var under = item.Text == "_" && Flanking(line.Length > 0 ? line[line.Length - 1] : ' ', After(flow, i, end, specs)) != 0;
-                    line += coded ? item.Text : tag || tilde || tick || under ? "\\" + item.Text : Escaped(item.Text, lead && (!titled || item.Text == "<"), number && !titled);
+                    var tilde = item.Text == "~" && ((line.Length > 0 && line.At(line.Length - 1) == '~') || (unit + 1 < plain.Length && plain[unit + 1] == '~'));
+                    var tick = item.Text == "`" && (i < ticks || (line.Length > 0 && line.At(line.Length - 1) == '`' && (line.Length < 2 || line.At(line.Length - 2) != '\\')));
+                    var under = item.Text == "_" && Flanking(line.Length > 0 ? line.At(line.Length - 1) : ' ', After(flow, i, end, specs)) != 0;
+                    line.Add(coded ? item.Text : tag || tilde || tick || under ? "\\" + item.Text : Escaped(item.Text, lead && (!titled || item.Text == "<"), number && !titled));
                     number = (lead || number) && Digits.IndexOf(item.Text[0]) >= 0;
                     lead = lead && item.Text == " ";
                     map.Add(i);
                     content.Add(item.Text);
                 }
 
-                line = Dollars(Closed(line + (closer ?? ""), open, link), literals, delims);
+                line.Add(closer ?? "");
+                Closed(line, open, link);
+                var block = Dollars(line.Text, literals, delims, scanned);
+                joined += line.Joined;
                 if (color) Lose(losses, "color", b + 1);
                 var prefix = Prefix(shape);
                 var style = Style(shape);
-                line = line.Length > 0 ? prefix + line + style : style.Length > 0 ? prefix + style.Substring(1) : prefix.Length > 0 ? prefix.Substring(0, prefix.Length - 1) : EmptyBlock;
-                text.Add((b == 0 ? "" : unclosed + "\n\n") + line);
-                unclosed = Unclosed(line);
+                block = block.Length > 0 ? prefix + block + style : style.Length > 0 ? prefix + style.Substring(1) : prefix.Length > 0 ? prefix.Substring(0, prefix.Length - 1) : EmptyBlock;
+                text.Add((b == 0 ? "" : unclosed + "\n\n") + block);
+                unclosed = Unclosed(block, b == 0);
             }
 
-            return new Written(text.Text, content.Text, map, starts, losses, objects);
+            var written = new Written(text.Text, content.Text, map, starts, losses, objects);
+            written.Joined = joined;
+            written.Scanned = scanned[0];
+            return written;
         }
 
         /// <summary>
@@ -1007,13 +1042,49 @@ namespace Editor.Core.Formats
             return SpecTable.IsList(shape.Get(SpecTable.List));
         }
 
-        // The closing line, after a line feed, that a block opening a fence lacks; "" for any other
-        // block. Written only ahead of a next block, so it never reads as code.
-        private static string Unclosed(string block)
+        // The closing line, after a line feed, that a block leaves its last fence open without; "" for
+        // any other block. Written only ahead of a next block, so it never reads as code. Line by line:
+        // a block may hold a fence and then text, as a locked block written apart from its paragraph's
+        // text does (PR #249 review: reading only the first and last lines took that for an open fence).
+        // head: the block starts the file, where the reader takes a --- line up to the next --- or ...
+        // line as front matter, never as fences (PR #249 review: a fence-like line in the YAML left
+        // the writer closing a fence that was never open). Reads by offsets, copying no line.
+        private static string Unclosed(string block, bool head)
         {
-            var start = Ordinal.Trim(block);
-            var fence = FenceOf(start.IndexOf('\n') < 0 ? start : start.Substring(0, start.IndexOf('\n')));
-            return fence.Length > 0 && (start.IndexOf('\n') < 0 || !Shuts(start.Substring(start.LastIndexOf('\n') + 1), fence)) ? "\n" + fence : "";
+            var fence = "";
+            var from = head ? PastFrontMatter(block) : 0;
+            while (from <= block.Length)
+            {
+                var end = Ordinal.IndexOf(block, "\n", from);
+                if (end < 0) end = block.Length;
+                if (fence.Length == 0) fence = FenceIn(block, from, end);
+                else if (ShutsIn(block, from, end, fence)) fence = "";
+                from = end + 1;
+            }
+
+            return fence.Length > 0 ? "\n" + fence : "";
+        }
+
+        // Where the text after a front matter that opens the block starts; 0 for none.
+        private static int PastFrontMatter(string block)
+        {
+            var first = Ordinal.IndexOf(block, "\n", 0);
+            if (!Three(block, 0, first < 0 ? block.Length : first, '-')) return 0;
+            for (var from = 4; from < block.Length;)
+            {
+                var end = Ordinal.IndexOf(block, "\n", from);
+                if (end < 0) end = block.Length;
+                if (Three(block, from, end, '-') || Three(block, from, end, '.')) return end + 1;
+                from = end + 1;
+            }
+
+            return 0;
+        }
+
+        // True when the line text[from..end) is three of c and nothing else, as a front matter's edges are.
+        private static bool Three(string text, int from, int end, char c)
+        {
+            return end - from == 3 && text[from] == c && text[from + 1] == c && text[from + 2] == c;
         }
 
         // The fence a line opens: its run of three or more ` or ~; "" for none. A backtick
@@ -1021,11 +1092,18 @@ namespace Editor.Core.Formats
         // review: such a line swallowed the rest of the file as code).
         private static string FenceOf(string line)
         {
-            var start = Ordinal.Trim(line);
+            return FenceIn(line, 0, line.Length);
+        }
+
+        // FenceOf for the line text[from..end).
+        private static string FenceIn(string text, int from, int end)
+        {
+            while (from < end && text[from] <= ' ') from++;
             var run = 0;
-            while (run < start.Length && (start[0] == '`' || start[0] == '~') && start[run] == start[0]) run++;
-            if (run < 3 || (start[0] == '`' && Ordinal.IndexOf(start, "`", run) >= 0)) return "";
-            return start.Substring(0, run);
+            while (from + run < end && (text[from] == '`' || text[from] == '~') && text[from + run] == text[from]) run++;
+            if (run < 3) return "";
+            if (text[from] == '`') for (var k = from + run; k < end; k++) if (text[k] == '`') return "";
+            return text.Substring(from, run);
         }
 
         // Where the code span whose backtick run starts at i ends, past a closing run of as many
@@ -1047,35 +1125,163 @@ namespace Editor.Core.Formats
         // True when the line closes the fence: only its character, at least as many.
         private static bool Shuts(string line, string fence)
         {
-            return Ordinal.Trim(line).Length >= fence.Length && Ordinal.Trim(line).Replace(fence.Substring(0, 1), "").Length == 0;
+            return ShutsIn(line, 0, line.Length, fence);
+        }
+
+        // Shuts for the line text[from..end).
+        private static bool ShutsIn(string text, int from, int end, string fence)
+        {
+            while (from < end && text[from] <= ' ') from++;
+            while (end > from && text[end - 1] <= ' ') end--;
+            if (end - from < fence.Length) return false;
+            for (var k = from; k < end; k++) if (text[k] != fence[0]) return false;
+            return true;
         }
 
         // The line with the runs open at a link's edge, an object or the block's end closed: the
         // marks, last opened first (Shut), then the link. Empties open.
-        private static string Closed(string line, List<int> open, string link)
+        private static void Closed(Line line, List<int> open, string link)
         {
-            for (var k = open.Count - 1; k >= 0; k--) line = Shut(line, open[k]);
+            for (var k = open.Count - 1; k >= 0; k--) Shut(line, open[k]);
             open.Clear();
-            return line + (link != null ? "](" + Url(link) + ")" : "");
+            if (link != null) line.Add("](" + Url(link) + ")");
         }
 
         // The line with mark m closed: emphasis before the spaces that end it (a marker beside a
         // space does not close), a tag at the end.
-        private static string Shut(string line, int m)
+        private static void Shut(Line line, int m)
         {
-            var cut = line.Length;
-            while (m < Emphasis && cut > 0 && line[cut - 1] == ' ') cut--;
-            return Put(line, cut, MarkShuts[m]);
+            var cut = line.Length - (m < Emphasis ? line.Spaces : 0);
+            while (m < Emphasis && cut > 0 && line.At(cut - 1) == ' ') cut--;
+            Put(line, cut, MarkShuts[m]);
         }
 
         // The line with a marker put in at the index at. A bare ~ just before a ~~ is escaped: ~~~ is not one.
-        private static string Put(string line, int at, string marker)
+        private static void Put(Line line, int at, string marker)
         {
-            var bare = marker[0] == '~' && at > 0 && line[at - 1] == '~';
+            var bare = marker[0] == '~' && at > 0 && line.At(at - 1) == '~';
             var slashes = 0;
-            while (bare && at - 2 - slashes >= 0 && line[at - 2 - slashes] == '\\') slashes++;
+            while (bare && at - 2 - slashes >= 0 && line.At(at - 2 - slashes) == '\\') slashes++;
             bare = bare && slashes % 2 == 0;
-            return bare ? line.Substring(0, at - 1) + "\\~" + marker + line.Substring(at) : line.Substring(0, at) + marker + line.Substring(at);
+            if (bare) line.Insert(at - 1, "\\");
+            line.Insert(bare ? at + 1 : at, marker);
+        }
+
+        // The Markdown of one block as Write makes it. Adding to a string copies it, which takes the
+        // square of a long paragraph's length on .NET; this keeps the last 256 to 512 units in a
+        // short tail, where the writer reads back and puts in markers, and the rest as Chunks. The
+        // spaces that end the line are only counted (spaces), so emphasis closes before a long run
+        // of them, and a ! is cut, with no copy back. A read or a put further back (more than 256
+        // backslashes in a row) joins it all first: right, only slower. Joined counts the units
+        // such joins copied back, for a test.
+        private sealed class Line
+        {
+            private const string Blanks = "                                ";
+            private readonly Chunks done = new Chunks();
+            private string tail = "";
+            private int settled;
+            private int spaces;
+
+            public int Length { get { return this.settled + this.tail.Length + this.spaces; } }
+
+            /// <summary>How many spaces end the line, at least: those only counted.</summary>
+            public int Spaces { get { return this.spaces; } }
+
+            public int Joined { get; private set; }
+
+            // The line, joined once: that copy is the one every line makes, so Joined leaves it out.
+            public string Text
+            {
+                get
+                {
+                    this.Spill();
+                    var joined = this.Joined;
+                    this.Join();
+                    this.Joined = joined;
+                    return this.tail;
+                }
+            }
+
+            public char At(int index)
+            {
+                if (index >= this.settled + this.tail.Length) return ' ';
+                if (index < this.settled) this.Join();
+                return this.tail[index - this.settled];
+            }
+
+            public void Add(string text)
+            {
+                var end = text.Length;
+                while (end > 0 && text[end - 1] == ' ') end--;
+                if (end == 0)
+                {
+                    this.spaces += text.Length;
+                    return;
+                }
+
+                this.Spill();
+                this.Append(text.Substring(0, end));
+                this.spaces = text.Length - end;
+            }
+
+            public void Insert(int at, string text)
+            {
+                var bare = this.settled + this.tail.Length;
+                if (at >= bare)
+                {
+                    var after = this.Length - at;
+                    this.spaces = at - bare;
+                    this.Spill();
+                    this.Append(text);
+                    this.spaces = after;
+                    return;
+                }
+
+                if (at < this.settled) this.Join();
+                var cut = at - this.settled;
+                this.tail = this.tail.Substring(0, cut) + text + this.tail.Substring(cut);
+            }
+
+            // Takes off the last count units.
+            public void Cut(int count)
+            {
+                var counted = count < this.spaces ? count : this.spaces;
+                this.spaces -= counted;
+                count -= counted;
+                if (count == 0) return;
+                if (count > this.tail.Length) this.Join();
+                this.tail = this.tail.Substring(0, this.tail.Length - count);
+            }
+
+            // The counted spaces written out.
+            private void Spill()
+            {
+                while (this.spaces > 0)
+                {
+                    var n = this.spaces < Blanks.Length ? this.spaces : Blanks.Length;
+                    this.Append(Blanks.Substring(0, n));
+                    this.spaces -= n;
+                }
+            }
+
+            private void Append(string text)
+            {
+                this.tail += text;
+                if (this.tail.Length < 512) return;
+                var keep = this.tail.Length - 256;
+                this.done.Add(this.tail.Substring(0, keep));
+                this.settled += keep;
+                this.tail = this.tail.Substring(keep);
+            }
+
+            private void Join()
+            {
+                if (this.settled == 0) return;
+                this.Joined += this.settled;
+                this.tail = this.done.Text + this.tail;
+                this.done.Clear();
+                this.settled = 0;
+            }
         }
 
         // An object's Markdown, or null when the text cannot hold it. An equation whose source
@@ -1310,31 +1516,61 @@ namespace Editor.Core.Formats
 
         // Each literal $ the reader could take as opening math gets a \, from the right: one
         // that touches an equation's $, or one where Opens holds and a later $ of the line Closes.
-        // Opens looks only to the right, at text already final.
-        private static string Dollars(string line, List<int> literals, List<int> delims)
+        // Opens looks only to the right, at text already final. One pass from the right: a \ put in
+        // changes only its own $, which no longer closes, and the $ just before it, which now opens.
+        // closes: some $ right of the one at hand closes; scan: the units left to look at for that.
+        private static string Dollars(string line, List<int> literals, List<int> delims, int[] scanned)
         {
+            var escaped = new List<bool>();
+            for (var n = 0; n < literals.Count; n++) escaped.Add(false);
+            var closes = false;
+            var scan = line.Length - 1;
+            var d = delims.Count - 1;
             for (var n = literals.Count - 1; n >= 0; n--)
             {
                 var p = literals[n];
-                var escape = delims.Contains(p - 1) || delims.Contains(p + 1);
-                for (var j = p + 1; !escape && Opens(line, p) && j < line.Length; j++) escape = Closes(line, j);
-                if (escape) line = line.Substring(0, p) + "\\" + line.Substring(p);
+                var after = n + 1 < literals.Count && escaped[n + 1] ? literals[n + 1] : -1;
+                for (; scan > p; scan--)
+                {
+                    scanned[0]++;
+                    closes = closes || (scan != after && Closes(line, scan));
+                }
+                while (d >= 0 && delims[d] > p + 1) d--;
+                var next = after == p + 1 ? '\\' : p + 1 < line.Length ? line[p + 1] : ' ';
+                escaped[n] = (d >= 0 && (delims[d] == p + 1 || delims[d] == p - 1)) || (p + 1 < line.Length && next != ' ' && next != '$' && closes);
             }
 
-            return line;
+            var text = new Chunks();
+            var from = 0;
+            for (var n = 0; n < literals.Count; n++)
+            {
+                if (!escaped[n]) continue;
+                text.Add(line.Substring(from, literals[n] - from) + "\\");
+                from = literals[n];
+            }
+
+            text.Add(line.Substring(from));
+            return text.Text;
         }
 
         // A link's address as the reader takes it back: with \ ( and ) escaped.
         private static string Url(string address)
         {
-            var url = "";
+            // The runs between the units that take a \, each copied in one piece (Chunks), not unit by unit.
+            Chunks url = null;
+            var from = 0;
             for (var i = 0; i < address.Length; i++)
             {
-                var unit = address.Substring(i, 1);
-                url += "\\()".IndexOf(address[i]) >= 0 ? "\\" + unit : unit;
+                if ("\\()".IndexOf(address[i]) < 0) continue;
+                if (url == null) url = new Chunks();
+                if (i > from) url.Add(address.Substring(from, i - from));
+                url.Add("\\");
+                from = i;
             }
 
-            return url;
+            if (url == null) return address;
+            if (address.Length > from) url.Add(address.Substring(from));
+            return url.Text;
         }
 
         // Adds a block to the loss line of a look: "align: block 6", then "align: blocks 2, 6".
@@ -1455,8 +1691,15 @@ namespace Editor.Core.Formats
                     {
                         var address = Unescaped(text.Substring(close + 2, end - close - 2));
                         var blank = Ordinal.Trim(address).Length == 0;
-                        link = !blank && SpecTable.SafeLink(address) ? address : null;
-                        if (!blank && link == null && !losses.Contains(Html.LinkLoss(address))) losses.Add(Html.LinkLoss(address));
+                        // An address with DEL is no link either: no snapshot holds one (DocJson.Read), so the block
+                        // stays locked text, as for an unsafe scheme (PR #249 review). A C0 control never gets here:
+                        // Inline's Clean dropped it (a tab or a line feed as a space), and a file read locks a block
+                        // that holds one (Normal). The control check reads only, so it goes first, and the loss is
+                        // built once.
+                        var refused = !blank && (SpecTable.FirstControl(address) >= 0 || !SpecTable.SafeLink(address));
+                        link = blank || refused ? null : address;
+                        var loss = refused ? Html.LinkLoss(address) : null;
+                        if (loss != null && !losses.Contains(loss)) losses.Add(loss);
                         i++;
                         continue;
                     }
@@ -1622,14 +1865,22 @@ namespace Editor.Core.Formats
         // Text with each escape as the character it stands for.
         private static string Unescaped(string text)
         {
-            var plain = "";
+            // The runs between escapes, each copied in one piece (Chunks); an escape's \ is left out and the unit it
+            // escapes starts the next run.
+            Chunks plain = null;
+            var from = 0;
             for (var i = 0; i < text.Length; i++)
             {
-                if (IsEscape(text, i)) i++;
-                plain += text.Substring(i, 1);
+                if (!IsEscape(text, i)) continue;
+                if (plain == null) plain = new Chunks();
+                if (i > from) plain.Add(text.Substring(from, i - from));
+                from = i + 1;
+                i++;
             }
 
-            return plain;
+            if (plain == null) return text;
+            if (text.Length > from) plain.Add(text.Substring(from));
+            return plain.Text;
         }
 
         // How many units the token at i takes: 2 for an escape, a marker's length, else 1.

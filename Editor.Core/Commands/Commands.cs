@@ -280,31 +280,19 @@ namespace Editor.Core.Commands
 
         /// <summary>
         /// Links the selection to <paramref name="address"/> less the ASCII white space around it and
-        /// any tab or line break inside it (a browser's URL parser drops them, and so does the HTML
-        /// reader; Markdown could not keep one in a link), the string <see cref="SpecTable.SafeLink"/>
-        /// checks, as <see cref="Mark"/> does. A blank
+        /// any control character inside it (<see cref="SpecTable.NoControls"/>: a browser's URL parser
+        /// drops tabs and line breaks, and so does the HTML reader; Markdown could not keep any of them
+        /// in a link), the string <see cref="SpecTable.SafeLink"/> checks, as <see cref="Mark"/> does. A blank
         /// address, one that is not safe and a caret change nothing, and the note says why: a
         /// link does not continue.
         /// </summary>
         public static Command Link(string address)
         {
-            var trimmed = OneLine(address == null ? "" : Ordinal.Trim(address));
+            var trimmed = SpecTable.NoControls(address == null ? "" : Ordinal.Trim(address));
             var note = trimmed.Length == 0 ? TypeAddress : SpecTable.SafeLink(trimmed) ? null : SafeOnly;
             return (doc, sel, marks, specs, ids) => note == null && sel.From < sel.To
                 ? Mark(SpecTable.Link, trimmed)(doc, sel, marks, specs, ids)
                 : new Edit(new List<Op>(), sel, marks, note ?? SelectText);
-        }
-
-        // The text without its tabs and line breaks.
-        private static string OneLine(string text)
-        {
-            var kept = "";
-            for (var i = 0; i < text.Length; i++)
-            {
-                var c = text[i];
-                if (c != '\t' && c != '\n' && c != '\r') kept += c.ToString();
-            }
-            return kept;
         }
 
         /// <summary>
@@ -770,17 +758,23 @@ namespace Editor.Core.Commands
             from = from < 0 ? 0 : from;
             to = to > items.Count ? items.Count : to;
 
-            // A locked block goes whole, with its break. A key on the break beside one never
-            // joins text onto its lines, and a caret just beside it in its own paragraph never
-            // deletes it at once: it selects the block, and the next press deletes it (as
-            // as editors treat images). The flow's first break stays, so there the next block's
-            // break goes instead.
-            var beside = to == from + 1 && items[from].Kind == ItemKind.Break ? (from + 1 < items.Count && Locked(items[from + 1], specs) ? from + 1 : from > 1 && Locked(items[from - 1], specs) ? from - 1 : -1) : to == from + 1 && sel.From == sel.To && Locked(items[from], specs) ? from : -1;
+            // A locked block goes whole, with its break. A key on the break beside a block that stands
+            // alone (a locked block, a table, a SMILES) never joins text into its paragraph, which the
+            // Markdown writer would then leave the block out of; and a caret just beside one in its own
+            // paragraph never deletes it at once: either selects the block, and the next press deletes
+            // it (as editors treat images). A break whose paragraph shows nothing joins no text: it goes,
+            // beside a block too. Another seat's undo may later show text there again, beside the block: the
+            // Markdown writer writes a locked block apart from it (PR #249 review). The flow's first break
+            // stays, so there the next block's break goes instead.
+            var lone = to == from + 1 && items[from].Kind == ItemKind.Break;
+            var shown = lone ? Shown(items, from, specs) : -1;
+            var bare = lone && (shown >= items.Count || items[shown].Kind == ItemKind.Break);
+            var beside = lone ? (bare ? -1 : BlockBeside(items, from, shown, specs)) : to == from + 1 && sel.From == sel.To && Alone(items[from], specs) ? from : -1;
             if (beside >= 0) return new Edit(new List<Op>(), new Sel(new Pos(sel.Path, beside, Bias.Before), new Pos(sel.Path, beside + 1, Bias.Before)), null);
             if (from > 1 && from < to && Locked(items[from], specs) && items[from - 1].Kind == ItemKind.Break) from--;
             if (from == 1 && from < to && Locked(items[1], specs) && to < items.Count && items[to].Kind == ItemKind.Break) to++;
             var ops = new List<Op>();
-            if (from < to && Borders(items, from, to, specs)) return new Edit(ops, sel, null, LockedSelection);
+            if (from < to && !bare && Borders(items, from, to, specs)) return new Edit(ops, sel, null, LockedSelection);
             if (from < to) ops.Add(new SetOp(sel.Path, from, to, specs.HideKey(ids.Next()), SpecTable.On));
             return new Edit(ops, Sel.Caret(sel.Path, from), null);
         }
@@ -818,6 +812,30 @@ namespace Editor.Core.Commands
         private static bool Locked(Item item, SpecTable specs)
         {
             return item.Kind == ItemKind.Object && item.Props.Get(SpecTable.Locked) != null && !specs.IsHidden(item.Props);
+        }
+
+        // An object that shows and is written only alone in its paragraph: a locked block, a table, a SMILES.
+        private static bool Alone(Item item, SpecTable specs)
+        {
+            return Locked(item, specs) || (item.Kind == ItemKind.Object && !specs.IsHidden(item.Props) && (item.Type == TableGrid.Type || item.Type == "smiles"));
+        }
+
+        // The first item that shows after at; items.Count for none.
+        private static int Shown(List<Item> items, int at, SpecTable specs)
+        {
+            var next = at + 1;
+            while (next < items.Count && specs.IsHidden(items[next].Props)) next++;
+            return next;
+        }
+
+        // The block (Alone) that hiding the break at would join text onto: the first item that shows after the break
+        // (next, from Shown), or the last before it, the flow's first block too (index 1). -1 for none.
+        private static int BlockBeside(List<Item> items, int at, int next, SpecTable specs)
+        {
+            if (next < items.Count && Alone(items[next], specs)) return next;
+            var before = at - 1;
+            while (before > 0 && specs.IsHidden(items[before].Props)) before--;
+            return before >= 0 && Alone(items[before], specs) ? before : -1;
         }
 
         // A paragraph property of the paragraph at start, from the item that holds its shape (ParaText.Head).

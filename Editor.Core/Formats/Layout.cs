@@ -120,9 +120,13 @@ namespace Editor.Core.Formats
             }
         }
 
-        // True for a text over MaxChars characters or MaxLines lines: its line feeds, and one more
-        // when it does not end in one.
-        private static bool Over(string text)
+        /// <summary>
+        /// True for a text over <see cref="MaxChars"/> characters or <see cref="MaxLines"/> lines (its
+        /// line feeds, and one more when it does not end in one): <see cref="Save"/> refuses such a
+        /// file (null), as it does a layout that cannot hold the edit, and keeps no layout for such a
+        /// result. A caller tells the two refusals apart with it.
+        /// </summary>
+        public static bool Over(string text)
         {
             if (text.Length > MaxChars) return true;
             var lines = text.Length > 0 && text[text.Length - 1] != '\n' ? 1 : 0;

@@ -351,6 +351,101 @@ namespace Editor.Core.NetTests
         // with the loss line "table: block N", never written in part.
         // Fails if TableGrid.Source drops a struck row or writes a grid with no row, or if Form
         // writes a table that is not alone in its paragraph.
+        // PR #249 review round 3 (InputRouter.cs:354): ArrowDown over a table puts the caret at the next paragraph's
+        // start, where a Backspace hid the break and joined that text into the table's paragraph; the Markdown writer
+        // then left the table out. A key on the break beside a table now picks the table, as one beside a locked block
+        // does, and so does a caret just beside it in its own paragraph; the next press deletes it. A break whose
+        // paragraph shows nothing still goes: it joins no text.
+        // Fails if any of those keys joins text into the table's paragraph or deletes the table at once.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_key_on_the_break_beside_a_table_picks_the_table_and_never_joins_text_into_its_paragraph()
+        {
+            const string Written = "Hello\n\n|  |  |\n| --- | --- |\n|  |  |";
+            Session Below(string text)
+            {
+                // Break 0, "Hello" 1-5, the table's break 6, the table 7, the next break 8, the text from 9.
+                var a = WithTable().At("A");
+                Select(a, Doc.Body, 8, 8);
+                a.Execute(Commands.Type(text));
+                return a;
+            }
+
+            void Picks(int at, Command key, string label)
+            {
+                var a = Below("World");
+                Select(a, Doc.Body, at, at);
+                a.Execute(key);
+                Assert.True(a.Selection.From == 7 && a.Selection.To == 8, label + " picks the table: " + a.Selection.From + ".." + a.Selection.To);
+                var read = a.Read(Markdown.Format);
+                Assert.Equal(Written + "\n\nWorld", read.Text);
+                Assert.Empty(read.Losses);
+            }
+
+            Picks(9, Commands.Backspace, "Backspace at World's start");
+            Picks(8, Commands.Delete, "Delete at the end of the table's paragraph");
+            Picks(8, Commands.Backspace, "Backspace right after the table");
+            Picks(7, Commands.Backspace, "Backspace right before the table");
+
+            // The next press deletes the picked table; World keeps its own paragraph.
+            var picked = Below("World");
+            Select(picked, Doc.Body, 9, 9);
+            picked.Execute(Commands.Backspace);
+            picked.Execute(Commands.Backspace);
+            Assert.DoesNotContain("|", picked.Read(Markdown.Format).Text);
+            Assert.EndsWith("\n\nWorld", picked.Read(Markdown.Format).Text);
+
+            // An empty line under the table goes with one Backspace, and the table stays.
+            var empty = Below("x");
+            Select(empty, Doc.Body, 10, 10);
+            empty.Execute(Commands.Backspace);
+            empty.Execute(Commands.Backspace);
+            Assert.Equal("8..8", empty.Selection.From + ".." + empty.Selection.To);
+            Assert.True(Specs.IsHidden(empty.Doc.Open(Doc.Body).Items[8].Props), "the empty line's break is hidden");
+            Assert.Equal(Written, empty.Read(Markdown.Format).Text);
+
+            // Round 4 (thread at Commands.cs:829): a table that is the flow's first block (index 1), and one after an
+            // empty first line. Backspace at the text after it picks it too.
+            Session Leading(int lead)
+            {
+                var parts = new List<Item>();
+                foreach (var row in new[] { "r1", "r2" }) parts.Add(Item.OfObject(row, "row", Props.Empty));
+                foreach (var col in new[] { "c1", "c2" }) parts.Add(Item.OfObject(col, "col", Props.Empty));
+                var first = new List<Item>();
+                if (lead == 1) first.Add(Item.OfBreak(Props.Empty));
+                first.Add(Item.OfObject("t", "table", Props.Empty));
+                return new Room("", new InsertOp(Doc.Body, 1, first.ToArray()), new InsertOp(Table, 1, parts.ToArray())).At("A");
+            }
+
+            foreach (var lead in new[] { 0, 1 })
+            {
+                var a = Leading(lead);
+                var table = 1 + lead;
+                Select(a, Doc.Body, table + 1, table + 1);
+                a.Execute(Commands.Type("World"));
+                Select(a, Doc.Body, table + 2, table + 2);
+                a.Execute(Commands.Backspace);
+                var label = lead == 0 ? "first block" : "after an empty line";
+                Assert.True(a.Selection.From == table && a.Selection.To == table + 1, label + ": picks the table: " + a.Selection.From + ".." + a.Selection.To);
+                var read = a.Read(Markdown.Format);
+                Assert.Contains("| --- | --- |", read.Text);
+                Assert.EndsWith("|  |  |\n\nWorld", read.Text);
+                Assert.Empty(read.Losses);
+            }
+
+            // Round 5: after an empty first line, Delete on that line and Backspace right before the table pick it too
+            // (break 1 is beside it); the empty line stays, and so does the table.
+            foreach (var key in new[] { "Delete", "Backspace" })
+            {
+                var a = Leading(1);
+                Select(a, Doc.Body, key == "Delete" ? 1 : 2, key == "Delete" ? 1 : 2);
+                a.Execute(key == "Delete" ? (Command)Commands.Delete : Commands.Backspace);
+                Assert.True(a.Selection.From == 2 && a.Selection.To == 3, key + " after an empty first line picks the table: " + a.Selection.From + ".." + a.Selection.To);
+                Assert.False(Specs.IsHidden(a.Doc.Open(Doc.Body).Items[1].Props), key + " keeps the table's break");
+                Assert.Empty(a.Read(Markdown.Format).Losses);
+            }
+        }
+
         [Fact]
         [Trait("Priority", "P1")]
         public void A_table_is_a_pipe_table_only_when_it_is_whole_and_alone_and_a_struck_row_writes_plainly()

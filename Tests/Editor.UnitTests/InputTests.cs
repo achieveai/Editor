@@ -794,6 +794,241 @@ namespace Editor.UnitTests
             surface.ParentNode.RemoveChild(surface);
         }
 
+        // PR #249 review (thread at InputRouter.cs:345): ArrowDown from the paragraph above a table that replaced a
+        // paragraph's text went to the item right after the table, which is that text, hidden; the caret stayed in the
+        // table's paragraph and a letter made a new one. It goes to the next visible paragraph's start (ParaText.Starts).
+        // The browser's landing in the first cell is given (TestDom.Arrow). Fails if the letter lands anywhere but the
+        // start of World.
+        [Test]
+        public static void ArrowDown_over_a_table_that_replaced_text_types_at_the_next_paragraphs_start(Assert assert)
+        {
+            // Break 0, "Top" 1-3, a break 4, "Hello" 5-9, a break 10, "World" 11-15. The table replaces Hello.
+            var seat = new Relay("Top\nHello\nWorld", 1).Seats[0];
+            Select(seat, 5, 10);
+            seat.Execute(Commands.Table(2, 2));
+            assert.Equal(Paragraphs(seat), "Top|" + ParaText.Island + "|World", "the table took Hello's place, which it keeps hidden");
+            var stage = new Stage();
+            var surface = stage.Mount(seat);
+            surface.Focus();
+            TestDom.Caret(surface.FirstChild.FirstChild.FirstChild, 3);
+
+            assert.IsFalse(TestDom.Arrow(surface, "ArrowDown", surface.QuerySelectorAll("[data-test=cell]")[0].FirstChild, 0), "ArrowDown is the browser's");
+            var body = seat.Doc.Open(Doc.Body);
+            var world = ParaText.Starts(body, seat.Specs)[2] + 1;
+            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), world.ToString() + ".." + world.ToString(), "the caret is at World's start");
+            TypeAtCaret(surface, "x");
+
+            assert.Equal(Paragraphs(seat), "Top|" + ParaText.Island + "|xWorld", "the letter starts World");
+            assert.Equal(surface.QuerySelectorAll("[data-test=cell]")[0].TextContent, "", "and no cell");
+            assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
+            stage.Clear();
+        }
+
+        // PR #249 review round 2 (question at InputRouter.cs:265): the letter's keydown can come before the selectionchange
+        // of the ArrowDown that put the caret into a cell. The keydown settles the armed move first, so the letter still
+        // starts World. Fails if the keydown drops the armed move: the letter then types in the cell.
+        [Test]
+        public static void A_letter_before_the_selectionchange_of_ArrowDown_into_a_table_still_types_below_it(Assert assert)
+        {
+            // Break 0, "Top" 1-3, the table's break 4, the table 5, World's break 6, "World" 7-11.
+            var seat = new Relay("Top\nWorld", 1).Seats[0];
+            Select(seat, 4, 4);
+            seat.Execute(Commands.Table(2, 2));
+            assert.Equal(Paragraphs(seat), "Top|" + ParaText.Island + "|World", "the table sits between");
+            var stage = new Stage();
+            var surface = stage.Mount(seat);
+            surface.Focus();
+            TestDom.Caret(surface.FirstChild.FirstChild.FirstChild, 3);
+
+            assert.IsFalse(TestDom.ArrowLate(surface, "ArrowDown", surface.QuerySelectorAll("[data-test=cell]")[0].FirstChild, 0), "ArrowDown is the browser's");
+            assert.IsFalse(TestDom.Key(surface, "x", false), "the letter is the browser's");
+            TypeAtCaret(surface, "x");
+
+            assert.Equal(Paragraphs(seat), "Top|" + ParaText.Island + "|xWorld", "the letter starts World");
+            assert.Equal(surface.QuerySelectorAll("[data-test=cell]")[0].TextContent, "", "and no cell");
+            assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
+            stage.Clear();
+        }
+
+        // PR #249 review round 3 (question at InputRouter.cs:268): an Esc or a Tab whose keydown comes before the
+        // selectionchange of ArrowDown into a cell. InputRouter hears the key first and settles the move below the table;
+        // CellInput then reads the caret, not the key's target (the cell the focus still names), so neither picks the
+        // table nor moves to another cell. Round 4 (question at TableTools.cs:265): Alt+F10 the same way, so it opens no
+        // tools of the table the caret left. Fails if CellInput or TableTools goes by the key's target again.
+        [Test]
+        public static void An_Esc_Tab_or_Alt_F10_before_the_selectionchange_of_ArrowDown_into_a_table_acts_below_it(Assert assert)
+        {
+            var keys = new[] { "Escape", "Tab", "F10" };
+            for (var k = 0; k < keys.Length; k++)
+            {
+                // Break 0, "Top" 1-3, the table's break 4, the table 5, World's break 6, "World" 7-11.
+                var seat = new Relay("Top\nWorld", 1).Seats[0];
+                Select(seat, 4, 4);
+                seat.Execute(Commands.Table(2, 2));
+                var stage = new Stage();
+                var surface = stage.Mount(seat);
+                surface.Focus();
+                TestDom.Caret(surface.FirstChild.FirstChild.FirstChild, 3);
+                var cell = surface.QuerySelectorAll("[data-test=cell]")[0];
+
+                assert.IsFalse(TestDom.ArrowLate(surface, "ArrowDown", cell.FirstChild, 0), "ArrowDown is the browser's");
+                assert.IsFalse(keys[k] == "F10" ? TestDom.KeyAlt(cell, "F10") : TestDom.Key(cell, keys[k], false), keys[k] + " is not the cell's");
+                assert.Equal(seat.Selection.Path + " " + seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), Doc.Body + " 7..7", keys[k] + ": the caret is at World's start");
+                assert.Equal(surface.QuerySelectorAll("[data-picked]").Length, 0, keys[k] + ": the table is not picked");
+                assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
+                stage.Clear();
+            }
+        }
+
+        // PR #249 review round 6 (TableTools.cs): Alt+F10 reads the browser's selection in first (InputRouter.Sync), with
+        // no table too. A move read in that way clears the last command's note, as its selectionchange does; that
+        // selectionchange, coming after, sees no move. Fails if the note stays after the move.
+        [Test]
+        public static void A_move_Alt_F10_reads_in_clears_the_last_note(Assert assert)
+        {
+            var seat = new Relay("Hello\nWorld", 1).Seats[0];
+            var stage = new Stage();
+            var surface = stage.Mount(seat);
+            surface.Focus();
+            TestDom.Caret(surface.FirstChild.FirstChild.FirstChild, 1);
+            seat.Status = "an old note";
+            assert.IsTrue(stage.Note != "", "the stage has heard no clear yet");
+            TestDom.Move(surface.ChildNodes[1].FirstChild.FirstChild, 2);
+            assert.IsFalse(TestDom.KeyAlt(surface, "F10"), "Alt+F10 with no table is not the editor's");
+            assert.Equal(seat.Status, "", "the move it reads in clears the note");
+            assert.StrictEqual(stage.Note, "", "and the page is told at once, before the move's selectionchange");
+            TestDom.SelectionChange();
+            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), "9..9", "the caret is where it moved");
+            assert.Equal(seat.Status, "", "and the note stays clear");
+            assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
+            stage.Clear();
+        }
+
+        // PR #249 review round 9 (thread at InputTests.cs:899): Alt+F10 with no table and no caret move reads in
+        // nothing new, so a note on show stays. Fails if Sync clears the note without checking the selection moved.
+        [Test]
+        public static void Alt_F10_with_no_move_keeps_the_shown_note(Assert assert)
+        {
+            var seat = new Relay("Hello\nWorld", 1).Seats[0];
+            var stage = new Stage();
+            var surface = stage.Mount(seat);
+            surface.Focus();
+            TestDom.Caret(surface.FirstChild.FirstChild.FirstChild, 1);
+            TestDom.SelectionChange();
+            seat.Status = "a shown note";
+            assert.IsFalse(TestDom.KeyAlt(surface, "F10"), "Alt+F10 with no table is not the editor's");
+            assert.Equal(seat.Status, "a shown note", "the caret did not move, so the note stays");
+            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), "2..2", "and the caret is where it was");
+            assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
+            stage.Clear();
+        }
+
+        // PR #249 review round 3 (thread at InputRouter.cs:355): ArrowDown into the cells of a table with no paragraph
+        // after it puts the caret right after the table, in its paragraph; a letter there takes a paragraph of its own
+        // (Commands.Type). Fails if the caret stays in the cell or the letter types beside the table.
+        [Test]
+        public static void ArrowDown_into_the_last_table_puts_the_caret_after_it_and_a_letter_types_below(Assert assert)
+        {
+            // Break 0, "Top" 1-3, the table's break 4, the table 5.
+            var seat = new Relay("Top", 1).Seats[0];
+            Select(seat, 4, 4);
+            seat.Execute(Commands.Table(2, 2));
+            assert.Equal(Paragraphs(seat), "Top|" + ParaText.Island, "the table is last");
+            var stage = new Stage();
+            var surface = stage.Mount(seat);
+            surface.Focus();
+            TestDom.Caret(surface.FirstChild.FirstChild.FirstChild, 3);
+
+            assert.IsFalse(TestDom.Arrow(surface, "ArrowDown", surface.QuerySelectorAll("[data-test=cell]")[0].FirstChild, 0), "ArrowDown is the browser's");
+            assert.Equal(seat.Selection.Path + " " + seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), Doc.Body + " 6..6", "the caret is right after the table");
+            TypeAtCaret(surface, "x");
+
+            assert.Equal(Paragraphs(seat), "Top|" + ParaText.Island + "|x", "the letter starts a paragraph below");
+            assert.Equal(surface.QuerySelectorAll("[data-test=cell]")[0].TextContent, "", "and no cell");
+            assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
+            stage.Clear();
+        }
+
+        // PR #249 review round 3 (thread at InputRouter.cs:367): an armed ArrowDown whose landing is not in a cell is the
+        // browser's move: the selectionchange settles the caret where the browser put it. Fails if an armed move that
+        // CrossTable leaves alone is not settled: the session keeps the caret above until some other key settles it.
+        [Test]
+        public static void An_ArrowDown_that_lands_in_a_paragraph_keeps_the_browsers_landing(Assert assert)
+        {
+            var seat = new Relay("Top\nWorld", 1).Seats[0];
+            var stage = new Stage();
+            var surface = stage.Mount(seat);
+            surface.Focus();
+            TestDom.Caret(surface.FirstChild.FirstChild.FirstChild, 3);
+
+            // Break 0, "Top" 1-3, World's break 4, "World" 5-9: the landing is 7, settled before any other key.
+            assert.IsFalse(TestDom.Arrow(surface, "ArrowDown", surface.ChildNodes[1].FirstChild.FirstChild, 2), "ArrowDown is the browser's");
+            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), "7..7", "the selectionchange settled the browser's landing");
+            TypeAtCaret(surface, "x");
+
+            assert.Equal(Paragraphs(seat), "Top|Woxrld", "the letter types where the browser put the caret");
+            assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
+            stage.Clear();
+        }
+
+        // PR #249 review (thread at InputRouter.cs:345): an Enter at the start of the paragraph after a table, undone,
+        // leaves its break there, hidden. ArrowDown from above the table took that hidden break for the next paragraph's
+        // and stopped before the visible one, in the table's paragraph. Fails if the letter lands anywhere but the start
+        // of World.
+        [Test]
+        public static void ArrowDown_over_a_table_past_an_undone_Enter_types_at_the_next_paragraphs_start(Assert assert)
+        {
+            // Break 0, "Hello" 1-5, the table's break 6, the table 7, World's break 8, "World" 9-13.
+            var seat = new Relay("Hello\nWorld", 1).Seats[0];
+            Select(seat, 6, 6);
+            seat.Execute(Commands.Table(2, 2));
+            Select(seat, 9, 9);
+            seat.Execute(Commands.Enter);
+            seat.Undo();
+            assert.Equal(Paragraphs(seat), "Hello|" + ParaText.Island + "|World", "the Enter is undone");
+            var stage = new Stage();
+            var surface = stage.Mount(seat);
+            surface.Focus();
+            TestDom.Caret(surface.FirstChild.FirstChild.FirstChild, 5);
+
+            assert.IsFalse(TestDom.Arrow(surface, "ArrowDown", surface.QuerySelectorAll("[data-test=cell]")[0].FirstChild, 0), "ArrowDown is the browser's");
+            var body = seat.Doc.Open(Doc.Body);
+            var world = ParaText.Starts(body, seat.Specs)[2] + 1;
+            assert.Equal(seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), world.ToString() + ".." + world.ToString(), "the caret is at World's start");
+            TypeAtCaret(surface, "x");
+
+            assert.Equal(Paragraphs(seat), "Hello|" + ParaText.Island + "|xWorld", "the letter starts World");
+            assert.Equal(surface.QuerySelectorAll("[data-test=cell]")[0].TextContent, "", "and no cell");
+            assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
+            stage.Clear();
+        }
+
+        // PR #249 review (thread at InputRouter.cs:354): an arrow CrossTable redirected returned before the note
+        // cleanup, so "Nothing of yours to undo" stayed after the caret crossed the table. The table comes from the other
+        // seat, so this one has nothing to undo. Fails if the note stays.
+        [Test]
+        public static void A_redirected_arrow_clears_the_last_commands_note(Assert assert)
+        {
+            var relay = new Relay("Hello\nWorld", 2);
+            Select(relay.Seats[1], 6, 6);
+            relay.Seats[1].Execute(Commands.Table(2, 2));
+            relay.Drain();
+            var seat = relay.Seats[0];
+            var stage = new Stage();
+            var surface = stage.Mount(seat);
+            surface.Focus();
+            TestDom.Caret(surface.FirstChild.FirstChild.FirstChild, 5);
+            assert.IsTrue(TestDom.KeyCtrl(surface, "z"), "Ctrl+Z is the editor's");
+            assert.Equal(stage.Note, "Nothing of yours to undo", "an undo with no history says so");
+
+            assert.IsFalse(TestDom.Arrow(surface, "ArrowDown", surface.QuerySelectorAll("[data-test=cell]")[0].FirstChild, 0), "ArrowDown is the browser's");
+
+            assert.Equal(seat.Selection.From.ToString(), "9", "the caret crossed the table to the start of World");
+            assert.Equal(stage.Note, "", "and the note went");
+            assert.Equal(seat.Status, "", "in the session too");
+            stage.Clear();
+        }
+
         // The body's paragraphs as text, joined by "|". An undo hides items and keeps them, so the starts are read.
         private static string Paragraphs(Session seat)
         {

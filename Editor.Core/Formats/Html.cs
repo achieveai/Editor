@@ -503,9 +503,10 @@ namespace Editor.Core.Formats
         // A link not written or not read: its scheme, or the whole address when it has none. Markdown's too.
         internal static string LinkLoss(string address)
         {
-            var lower = SpecTable.Lower(Ordinal.Trim(address));
-            var colon = lower.IndexOf(':');
-            return "link " + (colon > 0 ? lower.Substring(0, colon + 1) : lower);
+            // Only the part the loss names is lowered: the scheme of a long address, never the rest of it.
+            var trimmed = Ordinal.Trim(address);
+            var colon = trimmed.IndexOf(':');
+            return "link " + SpecTable.Lower(colon > 0 ? trimmed.Substring(0, colon + 1) : trimmed);
         }
 
         private static void Lose(List<string> losses, string line)
@@ -881,9 +882,10 @@ namespace Editor.Core.Formats
 
                 // A link is drawn underlined: an a that keeps its link loses nothing by its own underline.
                 // Its address as a browser follows it: the URL parser drops every ASCII tab and line
-                // break in it, so a decoded blank line never splits the Markdown link it writes.
+                // break in it, so a decoded blank line never splits the Markdown link it writes. Any
+                // other control character goes too (SpecTable.NoControls), as Commands.Link drops it.
                 var href = name == "a" ? node.Attr("href") : null;
-                var address = href == null ? null : href.Replace("\t", "").Replace("\n", "").Replace("\r", "");
+                var address = href == null ? null : SpecTable.NoControls(href);
                 var linked = address != null && Ordinal.Trim(address).Length > 0 && SpecTable.SafeLink(address);
                 var decoration = Style(style, "text-decoration") ?? "";
                 if (Ordinal.IndexOf(decoration, "underline", 0) >= 0 && !linked) look = look.With(SpecTable.Underline, SpecTable.On);

@@ -2,6 +2,7 @@ namespace Editor.Core.NetTests
 {
     using System;
     using System.Collections.Generic;
+    using System.Globalization;
     using Editor.Core.Commands;
     using Editor.Core.Formats;
     using Editor.Core.Model;
@@ -75,6 +76,8 @@ namespace Editor.Core.NetTests
         [InlineData("equation", "{\"object\":\"A.1\",\"type\":\"math\"}", ",{\"path\":\"b/A.1\",\"runs\":[{\"break\":1},{\"text\":\"xy\"}]}", "Hello $xy$ end", "[{\"break\":1},{\"text\":\"xy\"}", "[{\"text\":\"xy\"}")]
         [InlineData("image alt", "{\"object\":\"A.1\",\"type\":\"image\",\"props\":{\"alt\":\"pic\",\"src\":\"a.png\"}}", "", "Hello ![pic](a.png) end", "\"alt\":\"pic\"", "\"alt\":\"\"")]
         [InlineData("link", "{\"text\":\"site\",\"props\":{\"link\":\"https://e.com/ab\"}}", "", "Hello [site](https://e.com/ab) end", "e.com/ab", "e.com/a\\n\\nb")]
+        [InlineData("link with a control character", "{\"text\":\"site\",\"props\":{\"link\":\"https://e.com/ab\"}}", "", "Hello [site](https://e.com/ab) end", "e.com/ab", "e.com/a\\u0001b")]
+        [InlineData("link with DEL", "{\"text\":\"site\",\"props\":{\"link\":\"https://e.com/ab\"}}", "", "Hello [site](https://e.com/ab) end", "e.com/ab", "e.com/a\\u007fb")]
         public void A_loaded_value_Markdown_cannot_read_back_is_refused_and_a_good_one_takes_a_later_Edit(string why, string run, string flow, string markdown, string find, string replace)
         {
             var good = "{\"flows\":[{\"path\":\"b\",\"runs\":[{\"break\":1},{\"text\":\"Hello \"}," + run + ",{\"text\":\" end\"}]}" + flow + "]}";
@@ -86,6 +89,56 @@ namespace Editor.Core.NetTests
             Assert.Null(seat.Edit(Markdown.Format, new List<FindReplace> { new FindReplace("end", "fin") }).Error);
             Assert.Equal(markdown.Replace("end", "fin"), seat.Read(Markdown.Format).Text);
             Assert.True(Throws(bad), why + ": the broken dump loads");
+        }
+
+        // Gap left after PR #229: DocJson refused a bad alt and a bad link but loaded any image
+        // width, which Commands.Prop and the server never take. Fails if a width that is not a
+        // whole number from 1 to 2000 (SpecTable.SafeWidth) loads, or a good one does not.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_loaded_image_width_that_is_not_a_whole_number_from_1_to_2000_is_refused()
+        {
+            var dump = "{\"flows\":[{\"path\":\"b\",\"runs\":[{\"break\":1},{\"object\":\"A.1\",\"type\":\"image\",\"props\":{\"src\":\"a.png\",\"width\":\"120\"}}]}]}";
+            Assert.Equal("120", DocJson.Read(dump).Open(Doc.Body).Items[1].Props.Get("width"));
+            Assert.False(Throws(dump.Replace("\"120\"", "\"2000\"")), "2000 is refused");
+            Assert.False(Throws(dump.Replace("\"120\"", "\"1\"")), "1 is refused");
+
+            foreach (var width in new[] { "0", "0120", "2001", "12px", "", "1.5", "-1" })
+            {
+                Assert.True(Throws(dump.Replace("\"120\"", "\"" + width + "\"")), "width " + width + " loads");
+            }
+        }
+
+        // PR #249 review (thread at SpecTable.cs:128): a link with a control character was refused by building the link
+        // without it first (SpecTable.NoControls), one character at a time, so a long address copied its prefix once per
+        // character: square work before the refusal (a snapshot load here; a server submit the same way). The refusal
+        // now reads up to the first control (SpecTable.FirstControl) and copies nothing. Measured in bytes this thread
+        // allocates, not in time: a 20,000-unit address took about 400 MB before, and must now take less than 1 MB beyond
+        // what the dump's own parse makes. Fails if the refusal copies the address per character, or the link loads.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_long_link_with_an_early_control_character_is_refused_without_copying_it()
+        {
+            var address = "https://e.com/\\u0001" + new string('a', 20000);
+            var dump = "{\"flows\":[{\"path\":\"b\",\"runs\":[{\"break\":1},{\"text\":\"site\",\"props\":{\"link\":\"" + address + "\"}}]}]}";
+            var clean = dump.Replace("\\u0001", "", StringComparison.Ordinal);
+            Assert.False(Throws(clean), "the same link without the control loads");
+            var parse = Allocated(() => Throws(clean));
+
+            var refused = false;
+            var spent = Allocated(() => refused = Throws(dump));
+
+            Assert.True(refused, "the link with a control loads");
+            Assert.True(spent < parse + 1_000_000, "the refusal allocated " + spent.ToString(CultureInfo.InvariantCulture) + " bytes, the parse alone " + parse.ToString(CultureInfo.InvariantCulture));
+            Assert.Equal(14, SpecTable.FirstControl("https://e.com/\u0001" + new string('a', 20000)));
+            Assert.Equal(-1, SpecTable.FirstControl("https://e.com/a\u0085b"));
+        }
+
+        private static long Allocated(Action run)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            run();
+            return GC.GetAllocatedBytesForCurrentThread() - before;
         }
 
         private static bool Throws(string dump)

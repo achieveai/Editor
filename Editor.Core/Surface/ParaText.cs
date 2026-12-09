@@ -82,13 +82,13 @@ namespace Editor.Core.Surface
         public static string Text(Flow flow, int start, SpecTable specs)
         {
             var end = End(flow, start, specs);
-            var text = "";
+            var text = new Chunks();
             for (var i = start + 1; i < end; i++)
             {
-                if (IsUnit(flow.Items[i], specs)) text += flow.Items[i].Kind == ItemKind.Object ? Island : flow.Items[i].Text;
+                if (IsUnit(flow.Items[i], specs)) text.Add(flow.Items[i].Kind == ItemKind.Object ? Island : flow.Items[i].Text);
             }
 
-            return text;
+            return text.Text;
         }
 
         /// <summary>
@@ -173,9 +173,22 @@ namespace Editor.Core.Surface
         /// </summary>
         public static string Plain(string text)
         {
-            var plain = "";
-            for (var i = 0; i < text.Length; i++) plain += text[i] == '\uFFFC' ? "\uFFFD" : text.Substring(i, 1);
-            return plain;
+            // The runs between U+FFFC, each copied in one piece (Chunks), not unit by unit: a long paragraph's read
+            // took the square of its length here. Text with none comes back as it is.
+            Chunks plain = null;
+            var from = 0;
+            for (var i = 0; i < text.Length; i++)
+            {
+                if (text[i] != '\uFFFC') continue;
+                if (plain == null) plain = new Chunks();
+                if (i > from) plain.Add(text.Substring(from, i - from));
+                plain.Add("\uFFFD");
+                from = i + 1;
+            }
+
+            if (plain == null) return text;
+            if (text.Length > from) plain.Add(text.Substring(from));
+            return plain.Text;
         }
 
         /// <summary>
@@ -210,16 +223,24 @@ namespace Editor.Core.Surface
         /// </summary>
         public static string Clean(string text)
         {
-            var clean = "";
+            // The runs of units kept as they are, each copied in one piece (Chunks), as Plain does. Text with nothing to
+            // change comes back as it is.
+            Chunks clean = null;
+            var from = 0;
             for (var i = 0; i < text.Length; i++)
             {
                 var c = text[i];
+                if (c >= ' ' && c != '\u00A0') continue;
                 var space = c == '\u00A0' || c == '\t' || c == '\n' || c == '\v' || c == '\f';
-                if (c < ' ' && !space) continue;
-                clean += space ? " " : text.Substring(i, 1);
+                if (clean == null) clean = new Chunks();
+                if (i > from) clean.Add(text.Substring(from, i - from));
+                if (space) clean.Add(" ");
+                from = i + 1;
             }
 
-            return clean;
+            if (clean == null) return text;
+            if (text.Length > from) clean.Add(text.Substring(from));
+            return clean.Text;
         }
 
         // The nearest visible character from index on, going by step, inside its paragraph; -1 for none.

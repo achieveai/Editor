@@ -70,6 +70,24 @@ namespace Editor.Core.NetTests
             Assert.Null(seat.Edit(Markdown.Format, new List<FindReplace> { new FindReplace("ab![", "AB![") }).Error);
         }
 
+        // PR #249 review (thread at PasteTests.cs:57): the case above pastes only a tab and line feeds. Any other C0
+        // control character and DEL go from a pasted link too (Html reads it through SpecTable.NoControls). Fails if
+        // the link keeps U+0001 or DEL, or its Markdown does not read back.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_pasted_link_drops_every_C0_control_character_and_DEL()
+        {
+            var room = new Room("ab");
+            var seat = room.At("A");
+            seat.Html = new Html(AngleMarkup.Parse, SpecTable.Standard());
+            room.Selects("A", 3, 3);
+            seat.Paste("<p><a href=\"https://e.com/a&#1;b&#127;c\">x</a></p>", null);
+
+            Assert.Equal("https://e.com/abc", seat.Doc.Open(Model.Doc.Body).Items[3].Props.Get(SpecTable.Link));
+            Assert.Equal("ab[x](https://e.com/abc)", Markdown.Write(seat.Doc.Open(Model.Doc.Body), SpecTable.Standard(), seat.Doc).Text);
+            Assert.Null(seat.Edit(Markdown.Format, new List<FindReplace> { new FindReplace("ab[", "AB[") }).Error);
+        }
+
         // Over the selection, the first pasted block joins the caret's
         // paragraph and keeps its type; the caret's tail joins the last block. On a line with no
         // text the first block's shape is Set in the same batch, so a heading line pasted with a

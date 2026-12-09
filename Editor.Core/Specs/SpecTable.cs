@@ -112,10 +112,47 @@ namespace Editor.Core.Specs
             return this;
         }
 
+        /// <summary>
+        /// The text without its C0 control characters (U+0000 to U+001F, tab and line breaks among
+        /// them) and DEL: what a stored link may hold, as Markdown cannot write the others into a
+        /// link that reads back as itself. The same string when it holds none.
+        /// </summary>
+        public static string NoControls(string text)
+        {
+            var at = FirstControl(text);
+            if (at < 0) return text;
+
+            // The runs between controls, each added in one piece (Chunks), not unit by unit.
+            var kept = new Chunks();
+            var from = 0;
+            for (; at < text.Length; at++)
+            {
+                if (text[at] >= ' ' && text[at] != '\u007F') continue;
+                if (at > from) kept.Add(text.Substring(from, at - from));
+                from = at + 1;
+            }
+
+            if (text.Length > from) kept.Add(text.Substring(from));
+            return kept.Text;
+        }
+
+        /// <summary>Where the text's first C0 control character or DEL is (<see cref="NoControls"/>); -1 for none. Reads, copies nothing.</summary>
+        public static int FirstControl(string text)
+        {
+            for (var i = 0; i < text.Length; i++)
+            {
+                if (text[i] < ' ' || text[i] == '\u007F') return i;
+            }
+
+            return -1;
+        }
+
         /// <summary>An address a text format writes as a link: trimmed and in lower case, it starts with http://, https:// or mailto:; or it is a relative path by <see cref="SafeImage"/>'s rule.</summary>
         public static bool SafeLink(string address)
         {
-            var lower = Lower(Ordinal.Trim(address));
+            // Only the first 8 units can make a scheme, so only they are lowered, never a long address.
+            var trimmed = Ordinal.Trim(address);
+            var lower = Lower(trimmed.Length > 8 ? trimmed.Substring(0, 8) : trimmed);
             return Ordinal.IndexOf(lower, "http://", 0) == 0 || Ordinal.IndexOf(lower, "https://", 0) == 0 || Ordinal.IndexOf(lower, "mailto:", 0) == 0 || Relative(address);
         }
 
@@ -154,14 +191,22 @@ namespace Editor.Core.Specs
         /// <summary>ASCII capitals in lower case. Core runs as .NET and as script, which share no ToLower (achieveai/NScript#170).</summary>
         public static string Lower(string text)
         {
-            var lower = "";
+            // The runs between capitals, each added in one piece (Chunks), not unit by unit.
+            Chunks lower = null;
+            var from = 0;
             for (var i = 0; i < text.Length; i++)
             {
                 var k = Upper.IndexOf(text[i]);
-                lower += k < 0 ? text.Substring(i, 1) : Letters.Substring(k, 1);
+                if (k < 0) continue;
+                if (lower == null) lower = new Chunks();
+                if (i > from) lower.Add(text.Substring(from, i - from));
+                lower.Add(Letters.Substring(k, 1));
+                from = i + 1;
             }
 
-            return lower;
+            if (lower == null) return text;
+            if (text.Length > from) lower.Add(text.Substring(from));
+            return lower.Text;
         }
 
         /// <summary>A list value the editor draws: "bullet", "number", or a counter of 1 a A i I and a suffix of . ) or none, but "1." (that is "number").</summary>

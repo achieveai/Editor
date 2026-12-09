@@ -17,6 +17,84 @@ namespace Editor.Core.NetTests
     {
         private static readonly SpecTable Specs = SpecTable.Standard();
 
+        // One paragraph of words and $ amounts, written at 30,000 and 60,000 characters: the larger allocates under three
+        // times the smaller (twice for a cost that grows with the length, four times for its square). PR #249 review
+        // round 3 (thread at MarkdownTests.cs:41): two sizes, not a time limit at one. Fails if the writer builds the
+        // paragraph's text or its Markdown by adding to a string, or escapes each $ by scanning the rest of the line.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void One_long_paragraph_writes_without_copying_the_line_per_character()
+        {
+            Doc Paragraph(int length)
+            {
+                var units = new List<Item>();
+                while (units.Count < length)
+                {
+                    foreach (var c in "word $5 a_b ") units.Add(Item.OfChar(c.ToString(), Props.Empty));
+                }
+
+                var made = new Doc();
+                new InsertOp(Doc.Body, 0, units.ToArray()).Apply(made, Specs, null);
+                return made;
+            }
+
+            long Cost(Doc paragraph)
+            {
+                var before = System.GC.GetAllocatedBytesForCurrentThread();
+                Markdown.Write(paragraph.Open(Doc.Body), Specs, paragraph);
+                return System.GC.GetAllocatedBytesForCurrentThread() - before;
+            }
+
+            Cost(Paragraph(1200));
+            var small = Cost(Paragraph(30000));
+            var doc = Paragraph(60000);
+            var big = Cost(doc);
+            Assert.True(big < 3 * small, "Write allocated " + small.ToString() + " then " + big.ToString() + " bytes");
+
+            // Round 4 (thread at MarkdownTests.cs:52): a rescan reads and allocates nothing, so the ratio cannot see it.
+            // Dollars counts the units it reads back for a closing $ (Written.Scanned): each once, from the line's last
+            // unit down to just after its first $ (at 5 of 60,000; round 5). A rescan per $ reads about 10,000 times that.
+            var dollars = Paragraph(60000);
+            var scanned = Markdown.Write(dollars.Open(Doc.Body), Specs, dollars);
+            Assert.Equal(60000 - 1 - 5, scanned.Scanned);
+
+            var written = Markdown.Write(doc.Open(Doc.Body), Specs, doc);
+            // The new document's own empty paragraph follows (<br>).
+            Assert.Equal(60000 + "\n\n<br>".Length, written.Text.Length);
+            Assert.StartsWith("word $5 a_b word $5 a_b", written.Text, System.StringComparison.Ordinal);
+            Assert.EndsWith("word $5 a_b \n\n<br>", written.Text, System.StringComparison.Ordinal);
+        }
+
+        // PR #249 review (thread at Markdown.cs:1104): bold closes before the spaces that end it, and a run of
+        // more than 256 of them reached back past the writer's short tail, which joined the whole line so far each
+        // time. Two hundred bold runs of "a" and 300 spaces, each followed by a plain "b": the exact text, and the
+        // units copied back (Written.Joined) bounded by the text's length (61,200), not the square of it (1,020,096
+        // before the fix).
+        // Fails if a closure joins the line, or the markers move.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void Bold_that_closes_before_long_runs_of_spaces_writes_without_copying_the_line_back()
+        {
+            var bold = Props.Empty.With(SpecTable.Bold, SpecTable.On);
+            var items = new List<Item>();
+            var run = new string(' ', 300);
+            var expected = "";
+            for (var k = 0; k < 200; k++)
+            {
+                items.Add(Item.OfChar("a", bold));
+                foreach (var c in run) items.Add(Item.OfChar(c.ToString(), bold));
+                items.Add(Item.OfChar("b", Props.Empty));
+                expected += "**a**" + run + "b";
+            }
+
+            var doc = new Doc();
+            new InsertOp(Doc.Body, 1, items.ToArray()).Apply(doc, Specs, null);
+            var written = Markdown.Write(doc.Open(Doc.Body), Specs, doc);
+
+            Assert.Equal(expected, written.Text);
+            Assert.True(written.Joined <= written.Text.Length, "the writer copied " + written.Joined.ToString() + " units back");
+        }
+
         // The sample is "Hello big world": its break is item 0, "big"
         // items 7 to 9. Fails if the writer:
         // - writes or maps a hidden item, or maps a ** marker (the sample, bold and hidden rows);

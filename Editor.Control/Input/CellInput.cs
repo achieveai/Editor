@@ -1,6 +1,7 @@
 namespace Editor.Control.Input
 {
     using System.Web.Html;
+    using Editor.Control.Dom;
     using Editor.Control.View;
     using Editor.Core.Commands;
     using Editor.Core.Surface;
@@ -33,9 +34,13 @@ namespace Editor.Control.Input
             this.surface.UnBind("keydown", this.keyDown);
         }
 
+        // The cell is where the caret is now, not the key's target: InputRouter hears the key first, and it settles an
+        // ArrowUp or ArrowDown whose selectionchange has not come yet, which can move the caret out of the cell the
+        // focus still names. A Tab or an Esc then acts where the caret went.
         private void OnKeyDown(Element element, ElementEvent evt)
         {
-            var cell = this.view.CellOf(evt.Target);
+            var focus = DomShims.Selection().FocusNode;
+            var cell = focus == null ? null : this.view.CellOf(focus);
             if (cell == null || evt.KeyCode == 229) return;
 
             if (evt.Key == "Tab" && !evt.CtrlKey && !evt.MetaKey && !evt.AltKey)

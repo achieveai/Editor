@@ -4,6 +4,7 @@ namespace Editor.Core.NetTests
     using System.IO;
     using Editor.Core.Formats;
     using Editor.Core.Model;
+    using Editor.Core.Ops;
     using Editor.Core.Specs;
     using Editor.Core.Surface;
     using Editor.Core.Sync;
@@ -236,6 +237,10 @@ namespace Editor.Core.NetTests
             Assert.Equal("text", Shown("See [ADR-0001](ADR-0001-architecture-overview.md) and [x](../a/b.md).\n", 1));
             Assert.Equal("raw:See [x](javascript:y).", Shown("See [x](javascript:y).\n", 1));
             Assert.Equal("raw:See [x](//evil.example/y).", Shown("See [x](//evil.example/y).\n", 1));
+
+            // PR #249 review: a link holding DEL read as a link, which no snapshot loads (DocJson.Read), so the file
+            // stayed on "Opening...". It is no link now (SpecTable.FirstControl in the reader), kept as locked text.
+            Assert.Equal("raw:See [x](https://e.com/a\u007Fb).", Shown("See [x](https://e.com/a\u007Fb).\n", 1));
 
             Assert.Equal("raw:A *lone star", Shown("A *lone star\n", 1));
             Assert.Equal("text", Shown("A *italic* word\n", 1));
@@ -727,6 +732,145 @@ namespace Editor.Core.NetTests
             }
         }
 
+        // PR #249 review round 4 (threads at Commands.cs:823 and :829): Backspace at the text after a locked block that is
+        // the flow's first block picks the block, as after any other; and on an empty line after a locked block it takes
+        // the line away, joining no text. Fails if the first block's break goes (the save would join "After para." onto
+        // the fence) or the empty line's Backspace is refused.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void Backspace_after_a_first_locked_block_picks_it_and_on_an_empty_line_after_one_takes_the_line()
+        {
+            var first = "```js\nvar x = 1;\n```\n\nAfter para.\n";
+            var seat = Loaded(first);
+            var o = seat.Doc.Open(Doc.Body).Items.FindIndex(item => item.Props.Get(SpecTable.Locked) != null);
+            Assert.Equal(1, o);
+            seat.Select(Sel.Caret(Doc.Body, o + 2));
+            seat.Execute(Commands.Commands.Backspace);
+            Assert.True(seat.Selection.From == o && seat.Selection.To == o + 1, "picks the first block: " + seat.Selection.From + ".." + seat.Selection.To);
+            Assert.Equal(first, Layout.Save(first, seat.Doc, Specs));
+
+            var file = "Before para.\n\n```js\nvar x = 1;\n```\n\nAfter para.\n";
+            seat = Loaded(file);
+            o = seat.Doc.Open(Doc.Body).Items.FindIndex(item => item.Props.Get(SpecTable.Locked) != null);
+            seat.Select(new Sel(new Pos(Doc.Body, o + 2, Bias.Before), new Pos(Doc.Body, o + 13, Bias.Before)));
+            seat.Execute(Commands.Commands.Delete);
+            seat.Select(Sel.Caret(Doc.Body, o + 2));
+            seat.Execute(Commands.Commands.Backspace);
+            Assert.Equal("", seat.Status);
+            Assert.True(Specs.IsHidden(seat.Doc.Open(Doc.Body).Items[o + 1].Props), "the empty line's break is hidden");
+            Assert.True(LockedAlone(seat.Doc), "the block stays alone");
+            Assert.Equal("Before para.\n\n```js\nvar x = 1;\n```\n", Layout.Save(file, seat.Doc, Specs));
+        }
+
+        // PR #249 review (Commands.cs:774): B deletes the text under a fence, A takes the empty line
+        // with Backspace, then B undoes its delete. The undo brings B's text back, in the fence's
+        // paragraph; the save writes the fence on lines of its own, then the text, then the paragraph
+        // after it (round 6: no extra fence before that one), and it reloads as it was. When B types in
+        // that line while A takes it (neither has heard the other), A's delete meets the insert and its
+        // break shows struck, so B's text keeps a paragraph of its own. A fence the file left open is
+        // closed before text that shares its paragraph. Fails if the undo leaves B's text hidden, the
+        // writer puts text on or inside a fence, or a later paragraph reloads as code.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void Two_seats_never_save_text_onto_a_fences_line_after_an_undo_or_a_concurrent_edit()
+        {
+            var file = "```js\nvar x = 1;\n```\n\nAfter para.\n\nNext para.\n";
+            var room = Seeded(file);
+            var o = room.At("A").Doc.Open(Doc.Body).Items.FindIndex(item => item.Props.Get(SpecTable.Locked) != null);
+            room.Selects("B", o + 2, o + 13);
+            room.At("B").Execute(Commands.Commands.Delete);
+            room.Selects("A", o + 2, o + 2);
+            room.At("A").Execute(Commands.Commands.Backspace);
+            room.At("B").Undo();
+            Assert.False(LockedAlone(room.At("B").Doc), "the undo brings B's text back, beside the fence");
+            Assert.Equal(file, Layout.Save(file, room.At("A").Doc, Specs));
+            Assert.Equal(file, Layout.Save(file, room.At("B").Doc, Specs));
+            var back = Loaded(file);
+            Assert.True(LockedAlone(back.Doc), "the save reloads with the fence alone");
+            Assert.Equal(file.Replace("After para.", "After it."), Saved(file, "After para.", "After it."));
+
+            room = Seeded(file);
+            room.Selects("B", o + 2, o + 13);
+            room.At("B").Execute(Commands.Commands.Delete);
+            room.Stall("A");
+            room.Selects("A", o + 2, o + 2);
+            room.At("A").Execute(Commands.Commands.Backspace);
+            room.Selects("B", o + 2, o + 2);
+            room.At("B").Execute(Commands.Commands.Type("New"));
+            room.Unstall("A");
+            var saved = Layout.Save(file, room.At("A").Doc, Specs);
+            Assert.Equal(saved, Layout.Save(file, room.At("B").Doc, Specs));
+            Assert.Equal("```js\nvar x = 1;\n```\n\nNew\n\nNext para.\n", saved);
+
+            // A fence the file left open, then text in its paragraph and a paragraph after. A last line of
+            // the fence's run and one more character ("```!", round 8) closes nothing either.
+            foreach (var open in new[] { "```js\nvar x = 1;\n", "```js\nvar x = 1;\n```!\n" })
+            {
+                var joined = Loaded(open).Doc;
+                var body = joined.Open(Doc.Body);
+                var tail = new List<Item> { Item.OfBreak(Props.Empty.With(Specs.HideKey("Z.1"), SpecTable.On)) };
+                tail.AddRange(Item.Chars("After", Props.Empty));
+                tail.Add(Item.OfBreak(Props.Empty));
+                tail.AddRange(Item.Chars("Next", Props.Empty));
+                new InsertOp(Doc.Body, body.Items.Count, tail.ToArray()).Apply(joined, Specs, null);
+                Assert.False(LockedAlone(joined), "the text shares the open fence's paragraph");
+                saved = Layout.Save(open, joined, Specs);
+                Assert.Equal(open + "```\n\nAfter\n\nNext\n", saved);
+                back = Loaded(saved);
+                Assert.True(LockedAlone(back.Doc), "it reloads with the fence alone");
+                Assert.Equal(saved, Layout.Save(saved, back.Doc, Specs));
+                Assert.Equal(open + "```\n\nAfter\n\nNext two\n", Saved(saved, "Next", "Next two"));
+            }
+        }
+
+        // PR #249 review round 7 (Markdown.cs:1057): the writer looked for fences inside front matter, so a
+        // YAML value holding a fence-like line made it close a fence that was never open, before the text
+        // after the front matter. Such a file was refused on open, and text added after a front matter on
+        // its own reloaded as locked code. Fails if a fence-like line in front matter changes the bytes
+        // written after it, or text after it reloads locked. For both closers the reader takes (round 8).
+        [Theory]
+        [Trait("Priority", "P0")]
+        [InlineData("---")]
+        [InlineData("...")]
+        public void A_fence_like_line_in_front_matter_never_closes_a_fence_after_it(string closer)
+        {
+            var head = "---\nnote: |\n  ```\n" + closer + "\n";
+            var file = head + "\nAfter para.\n";
+            Assert.Equal(file, Layout.Save(file, Loaded(file).Doc, Specs));
+            Assert.Equal(head + "\nAfter it.\n", Saved(file, "After para.", "After it."));
+
+            // Text typed after a front matter on its own, as a new paragraph and (another seat's undo)
+            // in the front matter's own paragraph.
+            foreach (var hidden in new[] { false, true })
+            {
+                var doc = Loaded(head).Doc;
+                var body = doc.Open(Doc.Body);
+                var tail = new List<Item> { Item.OfBreak(hidden ? Props.Empty.With(Specs.HideKey("Z.1"), SpecTable.On) : Props.Empty) };
+                tail.AddRange(Item.Chars("After", Props.Empty));
+                tail.Add(Item.OfBreak(Props.Empty));
+                tail.AddRange(Item.Chars("Next", Props.Empty));
+                new InsertOp(Doc.Body, body.Items.Count, tail.ToArray()).Apply(doc, Specs, null);
+                var saved = Layout.Save(head, doc, Specs);
+                Assert.Equal(head + "\nAfter\n\nNext\n", saved);
+                var back = Loaded(saved);
+                Assert.True(LockedAlone(back.Doc), "the text reloads as text, apart from the front matter");
+                Assert.Equal(head + "\nAfter\n\nNext two\n", Saved(saved, "Next", "Next two"));
+            }
+        }
+
+        // Two seats on the document a file reads as: each of its flows (the body, a block's source) seeds the room.
+        private static Room Seeded(string file)
+        {
+            var doc = Loaded(file).Doc;
+            var ops = new List<Op>();
+            foreach (var flow in doc.Flows)
+            {
+                if (flow.Items.Count > 1) ops.Add(new InsertOp(flow.Path, 1, flow.Items.GetRange(1, flow.Items.Count - 1).ToArray()));
+            }
+
+            return new Room("", ops.ToArray());
+        }
+
         // True when every locked block that shows is alone in its paragraph.
         private static bool LockedAlone(Doc doc)
         {
@@ -894,6 +1038,111 @@ namespace Editor.Core.NetTests
         }
 
         // Block b (from 1) of the text: "raw:" and its source, or "text".
+        // PR #249 review round 2 (thread at Markdown.cs:1609): the reader lowered a refused address whole, once in
+        // SafeLink and twice in LinkLoss, a unit at a time (the square of its length). It checks for controls first now,
+        // SafeLink lowers only the 8 units that can make a scheme, LinkLoss only the part it names, and Lower copies the
+        // runs between capitals once. Measured on the helpers: the reader of so long a paragraph is itself still slow
+        // (about 3 GB for 20,000 units, with or without this change; not checked here). A short DEL link still reads as
+        // locked text. Fails if a helper lowers the whole address unit by unit (hundreds of megabytes each).
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_long_link_with_DEL_is_refused_without_lowering_the_whole_address()
+        {
+            var tail = new string('A', 20000);
+            Assert.Equal("raw:See [x](https://e.com/A\u007FB).", Shown("See [x](https://e.com/A\u007FB).\n", 1));
+
+            var safe = false;
+            Assert.True(Allocated(() => safe = SpecTable.SafeLink(" HTTPS://E.COM/" + tail)) < 1_000_000, "SafeLink lowers the whole address");
+            Assert.True(safe);
+            string loss = null;
+            Assert.True(Allocated(() => loss = Html.LinkLoss(" HTTPS://E.COM/\u007F" + tail)) < 1_000_000, "LinkLoss lowers the whole address");
+            Assert.Equal("link https:", loss);
+            string lower = null;
+            var spent = Allocated(() => lower = SpecTable.Lower(tail));
+            Assert.True(spent < 20_000_000, "Lower allocated " + spent.ToString(System.Globalization.CultureInfo.InvariantCulture) + " bytes");
+            Assert.Equal(new string('a', 20000), lower);
+            Assert.Equal("link ../a b", Html.LinkLoss("../A B"));
+            Assert.Equal("abc-xyz", SpecTable.Lower("AbC-xYz"));
+        }
+
+        // PR #249 review round 3 (thread at FileLayoutTests.cs:909): a long link's cost through the reader and the entry
+        // paths, not only its helpers. Each step runs at 10,000 and 20,000 units, and the larger allocates under three times
+        // the smaller (twice for a cost that grows with the length, four times for its square): a file whose link holds
+        // DEL right after the scheme (it reads as one locked block, and the size test sees no other path), the same with a
+        // safe link written back, the Markdown a paste or an agent reads, and the text typed. Fails if a step copies its
+        // text unit by unit again: ParaText.Clean and Plain, and Markdown's Unescaped, Url, Breaks and Spelling did.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_long_link_reads_writes_and_types_without_copying_its_text_per_unit()
+        {
+            Assert.Equal("raw:See [x](https:\u007F//e.com/AAA).", Shown("See [x](https:\u007F//e.com/AAA).\n", 1));
+
+            void Linear(string label, System.Func<int, System.Action> make)
+            {
+                make(500)();
+                var small = Allocated(make(10000));
+                var big = Allocated(make(20000));
+                Assert.True(big < 3 * small, label + " allocated " + small.ToString() + " then " + big.ToString() + " bytes");
+            }
+
+            string Link(int n, string scheme) => "See [x](" + scheme + "//e.com/" + new string('A', n) + ").";
+            Linear("ReadFile of a refused link", n => () => Markdown.ReadFile(Link(n, "https:\u007F") + "\n"));
+            Linear("ReadFile of a safe link", n => () => Markdown.ReadFile(Link(n, "https:") + "\n"));
+
+            // Round 4 (thread at FileLayoutTests.cs:948): an escaped address (Unescaped, Url) and a spelling the writer
+            // makes otherwise (Spelling: \_ written as _), each kept as editable text.
+            string Escaped(int n) => "See [x](https://e.com/" + new string('A', n) + "\\(y\\)).";
+            string Spelt(int n) => Link(n, "https:") + " snake\\_case.";
+            Assert.Equal("text", Shown(Escaped(3) + "\n", 1));
+            Assert.Equal("text", Shown(Spelt(3) + "\n", 1));
+            Linear("ReadFile of an escaped link", n => () => Markdown.ReadFile(Escaped(n) + "\n"));
+            Linear("ReadFile of a link with a spelling the writer changes", n => () => Markdown.ReadFile(Spelt(n) + "\n"));
+            Linear("Read of a safe link", n => () => Markdown.Read(Link(n, "https:")));
+            Linear("Write of a safe link", n =>
+            {
+                var flow = new Flow(Doc.Body);
+                flow.Items.Clear();
+                flow.Items.AddRange(Markdown.Read(Link(n, "https:")).Items);
+                return () => Markdown.Write(flow, Specs, null);
+            });
+            // A bare seat: the test Room logs each committed op as text, which costs the square of a long one.
+            Session Seat()
+            {
+                var seat = new Session("S", "u", new Doc(), 0, Specs);
+                seat.Select(Sel.Caret(Doc.Body, 1));
+                return seat;
+            }
+
+            Linear("Typing a link's text", n =>
+            {
+                var seat = Seat();
+                var text = Link(n, "https:\u007F");
+                return () => seat.Execute(Commands.Commands.Type(text));
+            });
+            Linear("Pasting a link's text", n =>
+            {
+                var seat = Seat();
+                var text = Link(n, "https:\u007F");
+                return () => seat.Execute(Commands.Commands.PasteText(text));
+            });
+
+            // What typing and pasting put in: the text itself, DEL and all (Clean keeps it; a link check refuses it later).
+            foreach (var paste in new[] { false, true })
+            {
+                var seat = Seat();
+                var text = Link(1000, "https:\u007F");
+                seat.Execute(paste ? Commands.Commands.PasteText(text) : Commands.Commands.Type(text));
+                Assert.Equal(text, ParaText.Text(seat.Doc.Open(Doc.Body), 0, Specs));
+            }
+        }
+
+        private static long Allocated(System.Action run)
+        {
+            var before = System.GC.GetAllocatedBytesForCurrentThread();
+            run();
+            return System.GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
         private static string Shown(string text, int b)
         {
             var read = Markdown.ReadFile(text);
