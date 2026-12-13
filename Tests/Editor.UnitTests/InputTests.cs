@@ -872,7 +872,9 @@ namespace Editor.UnitTests
                 var cell = surface.QuerySelectorAll("[data-test=cell]")[0];
 
                 assert.IsFalse(TestDom.ArrowLate(surface, "ArrowDown", cell.FirstChild, 0), "ArrowDown is the browser's");
-                assert.IsFalse(keys[k] == "F10" ? TestDom.KeyAlt(cell, "F10") : TestDom.Key(cell, keys[k], false), keys[k] + " is not the cell's");
+                // Tab is the body's now (it indents World's paragraph and stops the browser); Esc and Alt+F10 are left alone.
+                var stopped = keys[k] == "F10" ? TestDom.KeyAlt(cell, "F10") : TestDom.Key(cell, keys[k], false);
+                assert.IsTrue(stopped == (keys[k] == "Tab"), keys[k] + (keys[k] == "Tab" ? " is the body's, not the cell's" : " is not the cell's"));
                 assert.Equal(seat.Selection.Path + " " + seat.Selection.From.ToString() + ".." + seat.Selection.To.ToString(), Doc.Body + " 7..7", keys[k] + ": the caret is at World's start");
                 assert.Equal(surface.QuerySelectorAll("[data-picked]").Length, 0, keys[k] + ": the table is not picked");
                 assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
@@ -1030,6 +1032,43 @@ namespace Editor.UnitTests
         }
 
         // The body's paragraphs as text, joined by "|". An undo hides items and keeps them, so the starts are read.
+        // Observed: Tab in the body was ignored and the browser moved the focus into the first table cell.
+        [Test]
+        public static void Tab_in_a_bullet_item_raises_its_level_and_Shift_Tab_lowers_it_and_the_caret_stays_in_the_body(Assert assert)
+        {
+            var seat = new Relay("Hello", 1).Seats[0];
+            Select(seat, 0, 0);
+            seat.Execute(Commands.Block(SpecTable.List, "bullet"));
+            Select(seat, 0, 0);
+            var stage = new Stage();
+            var surface = stage.Mount(seat);
+            surface.Focus();
+            var text = surface.FirstChild.FirstChild.FirstChild;
+            DomShims.Selection().SetBaseAndExtent(text, 0, text, 0);
+
+            assert.IsTrue(TestDom.Key(surface, "Tab", false), "Tab is the editor's: the browser does not move the focus");
+            assert.Equal(LevelOf(seat), 2, "the item is one level deeper");
+            assert.IsTrue(InBody(surface), "the caret is still in the body");
+
+            assert.IsTrue(TestDom.Key(surface, "Tab", true), "Shift+Tab is the editor's");
+            assert.Equal(LevelOf(seat), 1, "the item is back at the first level");
+            assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
+            stage.Clear();
+        }
+
+        private static bool InBody(Element surface)
+        {
+            for (var node = DomShims.Selection().FocusNode; node != null; node = node.ParentNode) if (node == surface) return true;
+            return false;
+        }
+
+        private static int LevelOf(Session seat)
+        {
+            var body = seat.Doc.Open(Doc.Body);
+            var head = ParaText.Head(body, ParaText.Starts(body, seat.Specs)[0], seat.Specs);
+            return SpecTable.LevelOf(body.Items[head].Props.Get(SpecTable.Level));
+        }
+
         private static string Paragraphs(Session seat)
         {
             var body = seat.Doc.Open(Doc.Body);

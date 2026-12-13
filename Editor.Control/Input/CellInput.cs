@@ -61,7 +61,6 @@ namespace Editor.Control.Input
         private void Step(Element cell, int delta)
         {
             var table = this.view.TablePath(cell);
-            var id = cell.Closest("[data-test=object]").GetAttribute("data-id");
             var grid = TableGrid.Of(this.session.Doc, table, this.session.Specs);
             var width = grid.Cols.Count;
             var at = (grid.Rows.IndexOf(cell.GetAttribute("data-row")) * width) + grid.Cols.IndexOf(cell.GetAttribute("data-col")) + delta;
@@ -75,7 +74,7 @@ namespace Editor.Control.Input
 
             var row = RowOf(at, width);
             this.session.EndStep();
-            this.view.ShowCell(id, grid.Rows[row], grid.Cols[at - (row * width)], 0);
+            this.view.ShowCell(table, grid.Rows[row], grid.Cols[at - (row * width)], 0);
         }
 
         // The row of a cell at in reading order: a loop, as script has no integer division.

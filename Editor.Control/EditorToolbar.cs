@@ -8,65 +8,106 @@ namespace Editor.Control
     using Editor.Core.Commands;
     using Editor.Core.Formats;
     using Editor.Core.Model;
+    using Editor.Core.Ops;
     using Editor.Core.Specs;
     using Editor.Core.Surface;
     using Editor.Core.Sync;
 
     /// <summary>
-    /// A formatting toolbar on a bar element: undo, redo, paragraph style, the marks (bold, italic,
-    /// underline, strikethrough, superscript, subscript, highlight) and clear formatting, link, the list menu
-    /// (bullets, or numbers by 1 a A i I with . ) or no suffix), quote and indent, and with inserts a
-    /// table, an equation and a SMILES structure. A button shows the selection's look in aria-pressed,
-    /// a menu in its choice. Buttons keep the editor's selection; the menus and the link box take focus
-    /// and give it back. A command's note reaches the editor's <see cref="EditorControl.Notes"/>.
+    /// A formatting toolbar on a bar element, in labelled groups as Word's ribbon has them: Undo (undo, redo),
+    /// Clipboard (paste, cut, copy), Font (the marks and clear formatting), Paragraph (bullets, the numbering menu,
+    /// outdent, indent, quote), Styles (a gallery of the paragraph styles) and Insert (link, and with inserts a table,
+    /// a picture, an equation and a SMILES structure). Where the bar is too narrow, groups give up labels and then
+    /// buttons to their own ⋯ menu, in a fixed order, and below that the bar is one row (the mini toolbar); spare width
+    /// shows more styles. A button shows the selection's look in aria-pressed. Buttons and menu items keep the
+    /// editor's selection; the link box takes focus and gives it back. A command's note reaches the editor's
+    /// <see cref="EditorControl.Notes"/>.
     /// </summary>
-    public sealed class EditorToolbar
+    public sealed partial class EditorToolbar
     {
+        // A refused clipboard read (no permission, or no clipboard API): the key still works.
+        internal const string PasteRefused = "The browser did not let the toolbar read the clipboard: press Ctrl+V to paste";
+        internal const string ClipRefused = "The browser refused: press Ctrl+X or Ctrl+C";
+
         private readonly EditorControl editor;
         private readonly Session session;
         private readonly Element bar;
+        private readonly bool inserts;
+
+        // The equation is Insert's only command (the product's Edit mode).
+        private readonly bool equationOnly;
+        private readonly ToolbarMenu menu;
         private readonly List<Element> buttons = new List<Element>();
         private readonly List<Action> actions = new List<Action>();
+        private readonly List<Element> groups = new List<Element>();
+        private readonly List<Element> tiles = new List<Element>();
         private readonly Element undo;
         private readonly Element redo;
         private readonly Element style;
         private readonly List<Element> marks = new List<Element>();
+        private readonly Element clear;
+        private readonly Element paste;
+        private readonly Element cut;
+        private readonly Element copy;
         private readonly Element link;
+        private readonly Element bullets;
         private readonly Element list;
         private readonly Element quote;
         private readonly Element outdent;
+        private readonly Element styleUp;
+        private readonly Element styleDown;
+        private readonly Element mode;
+        private readonly Element table;
+        private readonly Element image;
+        private readonly Element equation;
+        private readonly Element chemistry;
+        private readonly Element line;
+        private readonly Element bulletMenu;
+        private readonly Element symbol;
         private readonly Element linkBox;
         private readonly Element linkInput;
+        private readonly Element picker;
         private readonly Action<Element, ElementEvent> press;
         private readonly Action<Element, ElementEvent> click;
         private readonly Action<Element, ElementEvent> styleChange;
-        private readonly Action<Element, ElementEvent> listChange;
         private readonly Action<Element, ElementEvent> linkKey;
         private readonly Action<Element, ElementEvent> linkBoxKey;
         private readonly Action<Element, ElementEvent> linkBlur;
         private readonly Action<Element, ElementEvent> hostKey;
+        private readonly Action<Element, ElementEvent> picked;
         private readonly Action<ElementEvent> selectionChange;
         private readonly Action<Touched> changed;
         private bool mounted = true;
         private bool refreshing;
 
-        // The mark buttons' labels and titles, by SpecTable.Marks.
-        private static readonly string[] MarkLabels = { "B", "I", "U", "S", "x²", "x₂", "H", "</>" };
-        private static readonly string[] MarkTitles = { "Bold (Ctrl+B)", "Italic (Ctrl+I)", "Underline (Ctrl+U)", "Strikethrough (Ctrl+Shift+X)", "Superscript (Ctrl+.)", "Subscript (Ctrl+,)", "Highlight (Ctrl+Shift+H)", "Code (Ctrl+E)" };
+        // The marks, by SpecTable.Marks: names and keys for titles and menus, a text label or an icon.
+        private static readonly string[] MarkNames = { "Bold", "Italic", "Underline", "Strikethrough", "Superscript", "Subscript", "Highlight", "Code" };
+        private static readonly string[] MarkKeys = { "Ctrl+B", "Ctrl+I", "Ctrl+U", "Ctrl+Shift+X", "Ctrl+.", "Ctrl+,", "Ctrl+Shift+H", "Ctrl+E" };
+        private static readonly string[] MarkLabels = { "B", "I", "U", "S", null, null, null, null };
+        private static readonly string[] MarkIcons = { null, null, null, null, ToolbarIcons.Sup, ToolbarIcons.Sub, ToolbarIcons.Highlight, ToolbarIcons.Code };
 
-        // The list menu's values, as SpecTable.List takes them, and their labels.
+        // The list values the numbering menu sets (SpecTable.List), from index 2; 0 is none and 1 the Bullets button's.
         private static readonly string[] ListValues = { "", "bullet", "number", "1)", "1", "a.", "a)", "a", "A.", "A)", "A", "i.", "i)", "i", "I.", "I)", "I" };
-        private static readonly string[] ListLabels = { "No list", "• Bullets", "1. 2. 3.", "1) 2) 3)", "1 2 3", "a. b. c.", "a) b) c)", "a b c", "A. B. C.", "A) B) C)", "A B C", "i. ii. iii.", "i) ii) iii)", "i ii iii", "I. II. III.", "I) II) III)", "I II III" };
+        private static readonly string[] ListLabels = { "None", "• Bullets", "1. 2. 3.", "1) 2) 3)", "1 2 3", "a. b. c.", "a) b) c)", "a b c", "A. B. C.", "A) B) C)", "A B C", "i. ii. iii.", "i) ii) iii)", "i ii iii", "I. II. III.", "I) II) III)", "I II III" };
 
-        private EditorToolbar(Element bar, EditorControl editor, bool inserts)
+        // The paragraph styles: a heading level ("" is body text) and its name; the gallery and the mini menu list them.
+        // Paragraph styles are a heading value ("" Normal, "1" to "6", title, subtitle) or quote; Strong and Code are
+        // character styles, the bold and code marks. In Word's gallery order.
+        private static readonly string[] StyleValues = { "", "1", "2", "3", SpecTable.Title, SpecTable.Subtitle, "quote", "strong", "4", "5", "6", "code" };
+        private static readonly string[] StyleNames = { "Normal", "Heading 1", "Heading 2", "Heading 3", "Title", "Subtitle", "Quote", "Strong", "Heading 4", "Heading 5", "Heading 6", "Code" };
+
+        private EditorToolbar(Element bar, EditorControl editor, bool inserts, bool mini, bool equation)
         {
             this.bar = bar;
             this.editor = editor;
+            this.inserts = inserts;
+            this.equationOnly = equation && !inserts;
+            this.preferMini = mini;
             this.session = editor.Session;
+            this.menu = new ToolbarMenu(editor);
             this.press = (element, evt) => evt.PreventDefault();
             this.click = this.OnClick;
             this.styleChange = this.OnStyle;
-            this.listChange = this.OnList;
             this.linkKey = this.OnLinkKey;
             this.linkBoxKey = this.OnLinkBoxKey;
             this.linkBlur = (element, evt) =>
@@ -76,59 +117,174 @@ namespace Editor.Control
                 if (next == null || !this.linkBox.Contains(next)) this.CloseLink(false);
             };
             this.hostKey = this.OnHostKey;
+            this.picked = this.OnPicked;
             this.selectionChange = evt => this.RefreshSoon();
             this.changed = touched => this.RefreshSoon();
+            this.resized = () => this.LayoutSoon();
 
             bar.SetAttribute("role", "toolbar");
             bar.SetAttribute("aria-label", "Formatting");
             bar.ClassList.Add("ed-toolbar");
 
-            this.undo = this.Button("undo", "↶", "Undo (Ctrl+Z)", () => this.editor.Undo());
-            this.redo = this.Button("redo", "↷", "Redo (Ctrl+Y)", () => this.editor.Redo());
-            this.Gap();
+            var body = this.Group("undo", "Undo");
+            var col = Box(body, "ed-col");
+            this.undo = Mini(this.Tool(col, "undo", "Undo", "Ctrl+Z", ToolbarIcons.Undo, null, () => this.editor.Undo()), 1, false);
+            this.redo = Mini(this.Tool(col, "redo", "Redo", "Ctrl+Y", ToolbarIcons.Redo, null, () => this.editor.Redo()), 2, false);
 
-            this.style = Add(bar, "select", "toolbar-style", null);
+            body = this.Group("clipboard", "Clipboard");
+            this.paste = this.Big(body, "paste", "Paste", "Ctrl+V", ToolbarIcons.BigPaste, this.OnPaste);
+            Caret(this.paste);
+            col = Box(body, "ed-col");
+            this.cut = this.Wide(col, "cut", "Cut", "Ctrl+X", ToolbarIcons.Cut, () => this.Clip("cut"));
+            this.copy = this.Wide(col, "copy", "Copy", "Ctrl+C", ToolbarIcons.Copy, () => this.Clip("copy"));
+
+            body = this.Group("font", "Font");
+            var rows = Box(body, "ed-rows");
+            var row = Box(rows, "ed-row");
+            for (var m = 0; m < SpecTable.Marks.Length; m++)
+            {
+                if (m == 4) row = Box(rows, "ed-row");
+                this.marks.Add(this.MarkButton(row, m));
+            }
+
+            this.clear = this.Tool(row, "clear", "Clear formatting", "Ctrl+\\", ToolbarIcons.Clear, null, () => this.Run(Commands.Clear));
+            this.Dots(row, "font");
+            Mini(this.marks[0], 4, true);
+            Mini(this.marks[1], 5, false);
+            Mini(this.marks[2], 6, false);
+            Mini(this.marks[6], 7, false);
+
+            body = this.Group("paragraph", "Paragraph");
+            rows = Box(body, "ed-rows");
+            row = Box(rows, "ed-row");
+            // Bullets is Word's split button: the icon turns bullets on and off, its ▾ opens the Bullet Library.
+            // Numbering's whole button opens the Numbering Library.
+            var split = Box(row, "ed-split");
+            this.bullets = Mini(this.Tool(split, "bullets", "Bullets", null, ToolbarIcons.Bullets, null, this.ToggleBullets), 8, true);
+            this.bulletMenu = this.Tool(split, "bullets-menu", "Bullet Library", null, null, null, this.OpenBullets);
+            this.bulletMenu.ClassList.Add("ed-split-caret");
+            this.bulletMenu.SetAttribute("aria-haspopup", "menu");
+            Caret(this.bulletMenu);
+            this.list = Mini(this.Tool(row, "list", "Numbering", null, ToolbarIcons.Numbering, null, this.OpenNumbering), 9, false);
+            Caret(this.list);
+            this.list.SetAttribute("aria-haspopup", "menu");
+            row = Box(rows, "ed-row");
+            this.outdent = this.Tool(row, "outdent", "Outdent", "Shift+Tab", ToolbarIcons.Outdent, null, () => this.Run(Commands.Indent(-1)));
+            this.Tool(row, "indent", "Indent", "Tab", ToolbarIcons.Indent, null, () => this.Run(Commands.Indent(1)));
+            this.quote = this.Tool(row, "quote", "Quote", null, ToolbarIcons.Quote, null, () => this.Run(Commands.Block(SpecTable.Quote, SpecTable.On)));
+
+            // Styles: tiles, a row at a time (the arrows step through the rows), and every style in the ⋯ card.
+            // The mini toolbar has the select instead.
+            body = this.Group("styles", "Styles");
+            var gallery = Box(body, "ed-tiles");
+            for (var i = 0; i < StyleNames.Length; i++) this.tiles.Add(this.StyleTile(gallery, i));
+            var arrows = Box(body, "ed-arrows");
+            this.styleUp = this.Button(arrows, "styles-up", null, "Previous styles", () => this.StepStyles(-1));
+            ToolbarIcons.Put(this.styleUp, ToolbarIcons.Up, 16);
+            this.styleDown = this.Button(arrows, "styles-down", null, "Next styles", () => this.StepStyles(1));
+            ToolbarIcons.Put(this.styleDown, ToolbarIcons.Down, 16);
+            var all = this.Button(arrows, "styles-all", null, "All styles", null);
+            this.actions[this.actions.Count - 1] = () => this.OpenStyles(all);
+            ToolbarIcons.Put(all, ToolbarIcons.More, 16);
+            this.style = Add(body, "select", "toolbar-style", null);
             this.style.SetAttribute("aria-label", "Paragraph style");
-            this.style.ClassList.Add("ed-tool-style");
             this.style.SetAttribute("title", "Paragraph style");
-            Option(this.style, "", "Text");
-            for (var n = 1; n <= 3; n++) Option(this.style, n.ToString(), "Heading " + n);
+            this.style.ClassName = "ed-tool-style ed-mini-only";
+            Mini(this.style, 3, true);
+            for (var i = 0; i < StyleNames.Length; i++) Option(this.style, StyleValues[i], StyleNames[i]);
             this.style.Bind("change", this.styleChange);
-            this.Gap();
 
-            for (var m = 0; m < SpecTable.Marks.Length; m++) this.marks.Add(this.MarkButton(m));
+            body = this.Group("insert", "Insert");
+            if (inserts)
+            {
+                this.table = this.Big(body, "table", "Table", null, ToolbarIcons.BigTable, () => this.OpenTableGrid(this.table));
+                this.table.SetAttribute("title", "Insert a table");
+                this.table.SetAttribute("aria-haspopup", "true");
+                Caret(this.table);
+                this.image = this.Big(body, "image", "Image", null, ToolbarIcons.BigImage, () =>
+                {
+                    this.editor.Sync();
+                    this.picker.Click();
+                });
+                this.image.SetAttribute("title", "Insert a picture from a file");
+            }
 
-            this.Button("clear", "Tₓ", "Clear formatting (Ctrl+\\)", () => this.Run(Commands.Clear));
-            this.link = this.Button("link", "Link", "Link (Ctrl+K)", this.OpenLink);
-            this.Gap();
+            col = Box(body, "ed-col ed-col3");
+            if (inserts || equation)
+            {
+                editor.AllowEquations();
+                this.equation = this.Wide(col, "equation", "Equation", "Alt+=", ToolbarIcons.Equation, () =>
+                {
+                    this.editor.Insert(Commands.Equation(""));
+                    this.RefreshSoon();
+                });
+            }
 
-            // The list menu: an option's value is the list value it sets, "" none.
-            this.list = Add(bar, "select", "toolbar-list", null);
-            this.list.SetAttribute("aria-label", "List");
-            this.list.SetAttribute("title", "List");
-            this.list.ClassList.Add("ed-tool-style");
-            for (var i = 0; i < ListValues.Length; i++) Option(this.list, ListValues[i], ListLabels[i]);
-            this.list.Bind("change", this.listChange);
-            this.quote = this.Button("quote", "❝", "Quote", () => this.Run(Commands.Block(SpecTable.Quote, SpecTable.On)));
-            this.outdent = this.Button("outdent", "⇤", "Outdent", () => this.Run(Commands.Indent(-1)));
-            this.Button("indent", "⇥", "Indent", () => this.Run(Commands.Indent(1)));
+            this.link = Mini(this.Wide(col, "link", "Link", "Ctrl+K", ToolbarIcons.Link, this.OpenLink), 10, true);
+            if (inserts)
+            {
+                // A SMILES structure takes a paragraph of its own, as Markdown writes it (a fence).
+                this.chemistry = this.Wide(col, "chemistry", "Chemistry", null, ToolbarIcons.Chemistry, () =>
+                {
+                    this.editor.Insert(Commands.Object(Markdown.Smiles, "Cc1ccccc1", null, true));
+                    this.RefreshSoon();
+                });
+                this.table.ClassList.Add("ed-ins");
+                this.image.ClassList.Add("ed-ins");
+                this.chemistry.ClassList.Add("ed-ins");
+            }
+
+            if (this.equation != null) this.equation.ClassList.Add("ed-ins");
+
+            // A horizontal line takes a paragraph of its own, as Markdown writes it (---). The small inserts are one
+            // block of two rows, filled column by column: Equation over Link, Chemistry over Line, Symbol over the ⋯.
+            this.line = this.Wide(col, "rule", "Line", null, ToolbarIcons.Rule, () =>
+            {
+                this.editor.Insert(Commands.Object(Markdown.Rule, null, null, true));
+                this.RefreshSoon();
+            });
+            this.line.SetAttribute("title", "Insert a horizontal line (or type --- and Enter)");
+            this.line.SetAttribute("aria-label", "Horizontal line");
+            if (inserts || equation) this.line.ClassList.Add("ed-ins");
+            if (inserts)
+            {
+                this.symbol = this.Wide(col, "symbol", "Symbol", null, ToolbarIcons.Symbol, () => this.OpenSymbols(this.symbol));
+                this.symbol.SetAttribute("title", "Insert a symbol");
+                this.symbol.SetAttribute("aria-haspopup", "true");
+                this.symbol.ClassList.Add("ed-ins");
+            }
+
+            this.Dots(col, "insert");
+
+            // The mini toolbar's own: the insert menu, every other command, and the switch between the two toolbars.
+            if (inserts || equation)
+            {
+                var insert = this.Button(this.bar, "insert", null, "Insert", null);
+                this.actions[this.actions.Count - 1] = () => this.OpenInserts(insert);
+                ToolbarIcons.Put(insert, ToolbarIcons.Plus, 16);
+                Caret(insert);
+                insert.ClassList.Add("ed-mini-only");
+                Mini(insert, 11, true);
+            }
+
+            var more = this.Button(this.bar, "more", null, "More commands", null);
+            this.actions[this.actions.Count - 1] = () => this.OpenMore(more);
+            ToolbarIcons.Put(more, ToolbarIcons.More, 16);
+            more.ClassList.Add("ed-mini-only");
+            Mini(more, 12, false);
+            this.mode = this.Button(this.bar, "mode", null, "", this.ToggleMode);
+            this.mode.ClassList.Add("ed-mode");
+            Mini(this.mode, 13, false);
 
             if (inserts)
             {
-                this.Gap();
-                this.Button("table", "▦ Table", "Insert a 2 × 2 table", () => this.Run(Commands.Table(2, 2)));
-                this.Button("equation", "∑ Equation", "Insert an equation", () =>
-                {
-                    this.editor.Insert(Commands.Object(Markdown.Equation, "x^2"));
-                    this.RefreshSoon();
-                });
-
-                // A SMILES structure takes a paragraph of its own, as Markdown writes it (a fence).
-                this.Button("chemistry", "⌬ Chemistry", "Insert a chemical structure (SMILES)", () =>
-                {
-                    this.editor.Insert(Commands.Object(Markdown.Smiles, "c1ccccc1O", null, true));
-                    this.RefreshSoon();
-                });
+                // A picture from a file, through a hidden file box; it goes in with the popover on it. A pasted one goes in too.
+                this.picker = Add(bar, "input", "toolbar-image-file", null);
+                this.picker.SetAttribute("type", "file");
+                this.picker.SetAttribute("accept", "image/png,image/jpeg,image/gif,image/webp");
+                this.picker.SetAttribute("hidden", "hidden");
+                this.picker.Bind("change", this.picked);
+                editor.AllowImages();
             }
 
             // The link box: an address and Enter applies it to the selection or the link at the caret;
@@ -146,26 +302,45 @@ namespace Editor.Control
             this.Button(this.linkBox, "link-apply", "Apply", "Apply the link (Enter)", () => this.ApplyLink(((InputElement)this.linkInput).Value));
             this.Button(this.linkBox, "link-remove", "Remove", "Remove the link", () => this.ApplyLink(""));
 
+            this.BuildSteps();
             editor.Host.Bind("keydown", this.hostKey);
             Window.Instance.Document.AddEventListener("selectionchange", this.selectionChange);
             this.session.Changed += this.changed;
+            this.observer = DomShims.ObserveSize(bar, this.resized);
             this.Refresh();
+            this.Layout();
         }
 
         /// <summary>
-        /// Builds the toolbar into <paramref name="bar"/> for <paramref name="editor"/>. With
-        /// <paramref name="inserts"/> it also adds a table, an equation and a SMILES structure; leave them out where
-        /// the host draws no equation.
+        /// Builds the full toolbar into <paramref name="bar"/> for <paramref name="editor"/>. With
+        /// <paramref name="inserts"/> it also adds a table, an equation, a SMILES structure and a picture, and takes a
+        /// pasted picture; leave them out where the host draws no equation or keeps no picture in its files.
         /// </summary>
         public static EditorToolbar Mount(Element bar, EditorControl editor, bool inserts)
         {
-            return new EditorToolbar(bar, editor, inserts);
+            return new EditorToolbar(bar, editor, inserts, false, false);
+        }
+
+        /// <summary>As <see cref="Mount(Element, EditorControl, bool)"/>, starting as the one-row mini toolbar when <paramref name="mini"/>.</summary>
+        public static EditorToolbar Mount(Element bar, EditorControl editor, bool inserts, bool mini)
+        {
+            return new EditorToolbar(bar, editor, inserts, mini, false);
+        }
+
+        /// <summary>
+        /// As <see cref="Mount(Element, EditorControl, bool, bool)"/>; with <paramref name="equation"/> and no other inserts,
+        /// Insert has the equation alone: for a host that draws equations but keeps no picture in its files.
+        /// </summary>
+        public static EditorToolbar Mount(Element bar, EditorControl editor, bool inserts, bool mini, bool equation)
+        {
+            return new EditorToolbar(bar, editor, inserts, mini, equation);
         }
 
         /// <summary>Stops listening and empties the bar.</summary>
         public void Unmount()
         {
             this.mounted = false;
+            this.menu.Close(false);
             for (var i = 0; i < this.buttons.Count; i++)
             {
                 this.buttons[i].UnBind("mousedown", this.press);
@@ -173,19 +348,92 @@ namespace Editor.Control
             }
 
             this.style.UnBind("change", this.styleChange);
-            this.list.UnBind("change", this.listChange);
             this.linkInput.UnBind("keydown", this.linkKey);
             this.linkBox.UnBind("keydown", this.linkBoxKey);
             this.linkBox.UnBind("focusout", this.linkBlur);
+            if (this.picker != null) this.picker.UnBind("change", this.picked);
             this.editor.Host.UnBind("keydown", this.hostKey);
             Window.Instance.Document.RemoveEventListener("selectionchange", this.selectionChange);
             this.session.Changed -= this.changed;
+            DomShims.Unobserve(this.observer);
+            this.bar.ClassList.Remove("ed-full");
+            this.bar.ClassList.Remove("ed-mini");
             this.bar.InnerHTML = "";
         }
 
-        private Element Button(string name, string label, string title, Action action)
+        // A labelled group; its body is returned.
+        private Element Group(string key, string label)
         {
-            return this.Button(this.bar, name, label, title, action);
+            var group = Add(this.bar, "div", "toolbar-group-" + key, null);
+            group.ClassName = "ed-grp ed-grp-" + key;
+            var body = Box(group, "ed-grp-body");
+            Add(group, "div", null, label).ClassName = "ed-grp-label";
+            this.groups.Add(group);
+            return body;
+        }
+
+        private static Element Box(Element parent, string kind)
+        {
+            var box = Add(parent, "div", null, null);
+            box.ClassName = kind;
+            return box;
+        }
+
+        // A command: its name and key make its title and its line in a menu; an icon, else a text label.
+        private Element Tool(Element parent, string test, string name, string key, string icon, string text, Action action)
+        {
+            var button = this.Button(parent, test, text, key == null ? name : name + " (" + key + ")", action);
+            button.ClassList.Add("ed-cmd");
+            button.SetAttribute("data-label", name);
+            if (key != null) button.SetAttribute("data-key", key);
+            if (icon != null) ToolbarIcons.Put(button, icon, 16);
+            return button;
+        }
+
+        // A command with its name beside its icon; a step can take the name off (ed-bare on its group).
+        private Element Wide(Element parent, string test, string name, string key, string icon, Action action)
+        {
+            var button = this.Tool(parent, test, name, key, icon, null, action);
+            button.ClassList.Add("ed-wide");
+            Add(button, "span", null, name).ClassName = "ed-lbl";
+            return button;
+        }
+
+        // A big command: a 24 px icon over its name.
+        private Element Big(Element parent, string test, string name, string key, string icon, Action action)
+        {
+            var button = this.Tool(parent, test, name, key, null, null, action);
+            button.ClassList.Add("ed-big");
+            ToolbarIcons.Put(button, icon, 24);
+            Add(button, "span", null, name).ClassName = "ed-big-lbl";
+            return button;
+        }
+
+        // A group's ⋯: shown only while a step has moved some of its commands into it.
+        private void Dots(Element parent, string key)
+        {
+            var dots = this.Button(parent, "more-" + key, null, "More", null);
+            this.actions[this.actions.Count - 1] = () => this.OpenGroup(dots);
+            ToolbarIcons.Put(dots, ToolbarIcons.More, 16);
+            dots.ClassList.Add("ed-dots");
+            dots.SetAttribute("hidden", "hidden");
+        }
+
+        // Shown in the mini toolbar, at this place in its row; sep starts a cluster.
+        private static Element Mini(Element element, int order, bool sep)
+        {
+            element.ClassList.Add("ed-m");
+            if (sep) element.ClassList.Add("ed-msep");
+            element.Style.SetProperty("--ed-o", order.ToString());
+            return element;
+        }
+
+        private static void Caret(Element button)
+        {
+            var caret = Window.Instance.Document.CreateElement("span");
+            caret.ClassName = "ed-caret";
+            button.AppendChild(caret);
+            ToolbarIcons.Put(caret, ToolbarIcons.Down, 16);
         }
 
         // A press would take the selection out of the editor, so it is kept from the button.
@@ -205,17 +453,22 @@ namespace Editor.Control
 
         // Mark m's button. Its own method: Cs2Jsc shares a loop body's local among the closures
         // made in the loop, so each button would toggle the last mark (achieveai/NScript#176).
-        private Element MarkButton(int m)
+        private Element MarkButton(Element row, int m)
         {
             var key = SpecTable.Marks[m];
-            var button = this.Button(key, MarkLabels[m], MarkTitles[m], () => this.Run(Commands.Toggle(key)));
+            var button = this.Tool(row, key, MarkNames[m], MarkKeys[m], MarkIcons[m], MarkLabels[m], () => this.Run(Commands.Toggle(key)));
             button.ClassList.Add("ed-tool-" + key);
+            button.SetAttribute("data-look", "ed-tool-" + key);
             return button;
         }
 
-        private void Gap()
+        // Style i's tile, drawn in its own look. Its own method for the closure, as MarkButton.
+        private Element StyleTile(Element gallery, int i)
         {
-            Add(this.bar, "span", null, null).ClassList.Add("ed-tool-gap");
+            var value = StyleValues[i];
+            var tile = this.Button(gallery, "style-" + i, StyleNames[i], StyleNames[i], () => this.SetStyle(value));
+            tile.ClassName = "ed-tile ed-tile-" + (value.Length == 0 ? "normal" : value);
+            return tile;
         }
 
         private static Element Add(Element parent, string tag, string test, string text)
@@ -234,6 +487,12 @@ namespace Editor.Control
 
         private void OnClick(Element element, ElementEvent evt)
         {
+            this.Activate(element);
+        }
+
+        // Runs a toolbar button's action, from the button or a menu's line for it.
+        private void Activate(Element element)
+        {
             var at = this.buttons.IndexOf(element);
             if (at < 0 || element.GetAttribute("aria-disabled") == "true") return;
             this.actions[at]();
@@ -246,26 +505,92 @@ namespace Editor.Control
             this.RefreshSoon();
         }
 
-        private void OnStyle(Element element, ElementEvent evt)
+        // A note in the editor's Notes, as a command that changes nothing.
+        private void Note(string note)
         {
-            // The options are Text, then Heading 1 to 3: an option's index is its level.
-            var index = ((SelectElement)this.style).SelectedIndex;
-            this.editor.Run(Commands.Block(SpecTable.Heading, index <= 0 ? null : index.ToString()));
-            this.editor.Focus();
+            this.editor.Run((doc, sel, marks, specs, ids) => new Edit(new List<Op>(), sel, marks, note));
+        }
+
+        // A style from the gallery or the select: Strong and Code toggle their mark, as Word's character styles; a
+        // paragraph style replaces the paragraph's (Normal takes the heading and the quote off, Quote the heading).
+        private void SetStyle(string value)
+        {
+            if (value == "strong" || value == "code")
+            {
+                this.Run(Commands.Toggle(value == "strong" ? SpecTable.Bold : SpecTable.Code));
+                return;
+            }
+
+            var quote = value == "quote";
+            this.editor.Run(Commands.ParagraphStyle(quote || value.Length == 0 ? null : value, quote ? 1 : value.Length == 0 ? -1 : 0));
             this.RefreshSoon();
         }
 
-        private void OnList(Element element, ElementEvent evt)
+        private void ToggleBullets()
         {
-            // An option's index is its value's in ListValues; the first is none.
-            var index = ((SelectElement)this.list).SelectedIndex;
-            this.editor.Run(Commands.Block(SpecTable.List, index <= 0 ? null : ListValues[index]));
+            var sel = this.session.Selection;
+            var flow = this.session.Doc.Open(sel.Path);
+            var starts = ParaText.Starts(flow, this.session.Specs);
+            var on = SpecTable.IsBullet(Shape(flow, starts[ParaText.IndexAt(starts, sel.From)], SpecTable.List, this.session.Specs));
+            this.Run(Commands.ListStyle(on ? null : "bullet"));
+        }
+
+        // Paste, or once a step has moved Cut and Copy into it, its menu of all three.
+        private void OnPaste()
+        {
+            if (!this.cut.ClassList.Contains("ed-gone") || this.bar.ClassList.Contains("ed-mini")) this.PasteClipboard();
+            else this.OpenPaste();
+        }
+
+        // Paste from the button: the browser asks the person once; refused, the note says to use the key.
+        private void PasteClipboard()
+        {
+            this.editor.Sync();
+            DomShims.ReadClipboard((html, text) =>
+            {
+                if (!this.mounted) return;
+                if (html == null && text == null)
+                {
+                    this.Note(PasteRefused);
+                    return;
+                }
+
+                this.editor.Paste(html, text);
+                this.editor.Focus();
+                this.RefreshSoon();
+            });
+        }
+
+        // Cut or copy from the button: the browser's own, so the editor's handler writes the clipboard.
+        private void Clip(string name)
+        {
             this.editor.Focus();
-            this.RefreshSoon();
+            if (!DomShims.Exec(name)) this.Note(ClipRefused);
+        }
+
+        private void OnPicked(Element element, ElementEvent evt)
+        {
+            var files = ((FileInputElement)this.picker).GetFileList();
+            if (files.Count > 0) this.editor.InsertImage(files[0], true);
+            ((InputElement)this.picker).Value = "";
+        }
+
+        private void OnStyle(Element element, ElementEvent evt)
+        {
+            // The options are the styles, in order.
+            var index = ((SelectElement)this.style).SelectedIndex;
+            this.SetStyle(StyleValues[Math.Max(index, 0)]);
+            this.editor.Focus();
         }
 
         private void OnHostKey(Element element, ElementEvent evt)
         {
+            if (evt.Key == "Escape" && this.menu.Opener != null)
+            {
+                this.menu.Close(false);
+                return;
+            }
+
             if (!(evt.CtrlKey || evt.MetaKey) || evt.Key.ToLowerCase() != "k") return;
             evt.PreventDefault();
             this.OpenLink();
@@ -392,19 +717,25 @@ namespace Editor.Control
             Flag(this.quote, "aria-pressed", Every(flow, starts, first, last, SpecTable.Quote, SpecTable.On, specs));
             Flag(this.outdent, "aria-disabled", Every(flow, starts, first, last, SpecTable.Level, null, specs));
 
-            // A heading the menu does not list (4 to 6, from a file) shows as no choice.
+            // The paragraph's style: its heading, else Quote for a quote, else Normal. A heading the styles do not
+            // list shows as no choice. Strong and Code show pressed over bold and code text, as the mark buttons.
             var heading = Shape(flow, starts[first], SpecTable.Heading, specs) ?? "";
-            var index = heading == "" ? 0 : heading == "1" ? 1 : heading == "2" ? 2 : heading == "3" ? 3 : -1;
+            var value = heading.Length == 0 && Shape(flow, starts[first], SpecTable.Quote, specs) == SpecTable.On ? "quote" : heading;
+            var index = -1;
+            for (var i = 0; i < StyleValues.Length; i++) if (StyleValues[i] == value) index = i;
             if (Window.Instance.Document.ActiveElement != this.style) ((SelectElement)this.style).SelectedIndex = index;
             this.style.SetAttribute("data-value", heading);
+            var strong = this.Has(flow, sel, SpecTable.Bold);
+            var code = this.Has(flow, sel, SpecTable.Code);
+            for (var i = 0; i < this.tiles.Count; i++)
+                Flag(this.tiles[i], "aria-pressed", i == index || (StyleValues[i] == "strong" && strong) || (StyleValues[i] == "code" && code));
 
-            // Paragraphs of more than one list value, or a value the menu does not list, show no choice.
+            // Paragraphs of more than one list value show neither bullets nor a numbering.
             var list = Shape(flow, starts[first], SpecTable.List, specs);
-            var choice = -1;
             var uniform = Every(flow, starts, first, last, SpecTable.List, list, specs);
-            for (var i = 0; i < ListValues.Length && uniform; i++) if (ListValues[i] == (list ?? "")) choice = i;
-            if (Window.Instance.Document.ActiveElement != this.list) ((SelectElement)this.list).SelectedIndex = choice;
-            this.list.SetAttribute("data-value", list ?? "");
+            Flag(this.bullets, "aria-pressed", uniform && SpecTable.IsBullet(list));
+            Flag(this.list, "aria-pressed", uniform && SpecTable.Ordered(list));
+            this.list.SetAttribute("data-value", uniform ? list ?? "" : "");
         }
 
         private bool Has(Flow flow, Sel sel, string key)

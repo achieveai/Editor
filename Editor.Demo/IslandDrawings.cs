@@ -3,13 +3,14 @@ namespace Editor.Demo
     using System;
     using System.Runtime.CompilerServices;
     using System.Web.Html;
+    using Editor.Control.Dom;
     using Editor.Control.View;
     using Editor.Core.Model;
     using Editor.Core.Specs;
 
     /// <summary>
     /// The demo's island renderers. They are the host's: the editor references none of them. A
-    /// note draws its text, an equation KaTeX's MathML, a SMILES its structure and an image its
+    /// note draws its text, an equation KaTeX's MathML (Control's EquationRenderer), a SMILES its structure and an image its
     /// picture. While Throws is on, every one of them throws, so each island shows its stand-in.
     /// </summary>
     internal sealed class IslandDrawings
@@ -57,13 +58,11 @@ namespace Editor.Demo
             }
         }
 
-        // An equation: the MathML in KaTeX's answer for "$source$", which Chromium draws with no
-        // KaTeX CSS, or KaTeX's own red error span for a source it cannot read. Without
-        // awb-richtext.js, or when the Markdown reader takes the $ as text, the source as code.
-        // An empty source draws nothing: the page's CSS keeps the island a box that can be picked.
+        // An equation: Control's EquationRenderer (KaTeX's MathML), the product's too.
         private sealed class Equation : IIslandRenderer
         {
             private readonly IslandDrawings owner;
+            private readonly EquationRenderer drawn = new EquationRenderer();
 
             public Equation(IslandDrawings owner)
             {
@@ -73,17 +72,8 @@ namespace Editor.Demo
             public void Draw(Element root, string source, Props props)
             {
                 this.owner.Check();
-                if (source.Length == 0) return;
-
-                var parsed = Markdown("$" + source + "$");
-                var math = parsed == null ? null : parsed.QuerySelector("math") ?? parsed.QuerySelector(".katex-error");
-                root.AppendChild(math ?? Made("code", source));
+                this.drawn.Draw(root, source, props);
             }
-
-            // The body of an inert document, so nothing in the answer loads; DOMPurify has cleaned it,
-            // with no image (dropImages): KaTeX's error span keeps the source's own markup.
-            [Script(@"return window.awbRichText ? new @:DOMParser().parseFromString(window.awbRichText.parseMarkdown(text, { dropImages: true }), 'text/html').body : null;")]
-            private static extern Element Markdown(string text);
         }
 
         // A SMILES: the structure smiles-drawer draws as SVG. Until its module has loaded, and for a
@@ -122,18 +112,26 @@ namespace Editor.Demo
             private const int Width = 160;
             private const int Height = 120;
 
-            [Script(@"return !!window.awbSmiles;")]
-            private static extern bool Ready();
+            private static bool Ready()
+            {
+                return DomLibraries.AwbSmiles != null;
+            }
 
-            [Script(@"window.awbSmiles.parse(source, ok, fail);")]
-            private static extern void Parse(string source, Action<object> ok, Action<object> fail);
+            private static void Parse(string source, Action<object> ok, Action<object> fail)
+            {
+                DomLibraries.AwbSmiles.Parse(source, ok, fail);
+            }
 
-            [Script(@"new window.awbSmiles.SvgDrawer({ width: 160, height: 120 }).draw(tree, svg, 'light');")] // Width × Height
-            private static extern void Svg(object tree, Element svg);
+            private static void Svg(object tree, Element svg)
+            {
+                var args = new NativeArray(0);
+                args.Push(new DomSmilesSize { Width = Width, Height = Height });
+                ((DomSmilesDrawer)DomReflect.Construct(DomLibraries.AwbSmiles.SvgDrawer, args)).Draw(tree, svg, "light");
+            }
         }
 
         // An image: an img whose src passes SpecTable.SafeImage, with its alt and width (none: at
-        // most 12em, as the sample picture is 3,000 px wide); else, or
+        // most the editor's width, as the sample picture is 3,000 px wide); else, or
         // once it fails to load, its alt as text. The alt is an attribute or text, never markup.
         private sealed class Picture : IIslandRenderer
         {
@@ -158,7 +156,7 @@ namespace Editor.Demo
                 var image = Window.Instance.Document.CreateElement("img");
                 image.SetAttribute("alt", alt);
                 if (props.Get("width") != null) image.SetAttribute("width", props.Get("width"));
-                else image.Style.MaxWidth = "12em";
+                else image.Style.MaxWidth = "100%";
 
                 // It dies with the shadow root's content, which the next paint empties.
                 image.Bind("error", (element, evt) =>

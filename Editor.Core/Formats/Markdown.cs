@@ -30,6 +30,13 @@ namespace Editor.Core.Formats
         /// <summary>Each written object, in order, with its source in <see cref="Item.Text"/>: what a Read of the text must give back.</summary>
         public readonly List<Item> Objects;
 
+        /// <summary>
+        /// The definitions of the pictures the text names (Markdown's resources block): "&lt;!-- resources --&gt;", then
+        /// a line "[img-…]: data:…" per picture, sorted. A file holds them after its text (<see cref="Markdown.WithResources"/>),
+        /// and a Read leaves them out, so a view never shows a picture's data. "" for none, and always in HTML.
+        /// </summary>
+        public string Resources { get; internal set; }
+
         /// <summary>How many units the writer copied back to read or put in a marker far behind its end (Line.Joined): a test's measure that Write copies no line back per unit.</summary>
         internal int Joined;
 
@@ -54,6 +61,7 @@ namespace Editor.Core.Formats
             this.Blocks = blocks;
             this.Losses = losses;
             this.Objects = objects;
+            this.Resources = "";
         }
     }
 
@@ -106,12 +114,16 @@ namespace Editor.Core.Formats
     /// for a quote; two spaces per level past the first, then "- " or "1. ", for a list item; 1 to
     /// 6 # and a space for a heading. An empty block with markers is its markers without their last
     /// space. Visible characters are written, struck ones too, as plain text. Hidden items are not.
-    /// What the text cannot show (a colour, a centred or right alignment, the indent of a paragraph
-    /// that is no list item, a note) is a loss line with its blocks: "align: blocks 2, 6".
-    /// Objects (slice 5 step 4): an equation is $source$, a SMILES alone in a paragraph with no
-    /// markers is a smiles fence, an image with a safe src is ![alt](src). One the text cannot
+    /// The level of a paragraph that is no list item is a comment line above it ("&lt;!-- level: 2 --&gt;").
+    /// What the text cannot show (a colour, a centred or right alignment, the level of a table or a
+    /// SMILES, a note) is a loss line with its blocks: "align: blocks 2, 6".
+    /// Objects (slice 5 step 4): an equation is $source$, a Display one alone in a paragraph with no markers $$, its
+    /// source and $$ on lines of their own (read from $$x$$ on one line too, or LaTeX on several lines), a SMILES alone in a paragraph with no
+    /// markers is a smiles fence, an image with a safe src is ![alt](src), and one of data is
+    /// ![alt][img-…] with its definition in <see cref="Written.Resources"/>. One the text cannot
     /// hold is left out, with a loss line by its type. A table alone in a paragraph with no
-    /// markers is a pipe table of its cells' plain text; any other is left out.
+    /// markers is a pipe table of its cells' plain text; any other is left out. A horizontal line alone in such a
+    /// paragraph is ---, or *** as the text's first block (where a file reader takes --- for front matter).
     /// </summary>
     public sealed class Markdown : ITextFormat
     {
@@ -124,13 +136,20 @@ namespace Editor.Core.Formats
         public const string Smiles = "smiles";
         public const string Image = "image";
         public const string Note = "note";
+        public const string Rule = "rule";
         public const string ImageSrc = "image src";
 
         /// <summary>The loss line of a pipe-table row with more cells than its first row.</summary>
         public const string TableCells = "table cells";
 
-        /// <summary>The loss line of an object in a table cell, which holds text only.</summary>
-        public const string CellObject = "object in a table cell";
+        /// <summary>The loss line of a table nested deeper than <see cref="TableGrid.Deepest"/>, read as text; a file locks its block.</summary>
+        public const string TableDepth = "table depth";
+
+        /// <summary>The loss line of a picture named by a label no definition of the resources block gives.</summary>
+        public const string ImageReference = "image reference";
+
+        /// <summary>The loss line of two pictures whose labels are the same.</summary>
+        public const string ImageId = "image id";
 
         /// <summary>A block kept as its own text: locked, its source the block's Markdown.</summary>
         public const string Raw = "raw";
@@ -143,6 +162,17 @@ namespace Editor.Core.Formats
 
         // A numbered list item's style comment, ahead of its value and " -->" (Style).
         private const string ListOpen = "<!-- list: ";
+
+        // The comment that ends a Title or Subtitle heading's line (Style): "# Report <!-- style: title -->".
+        private const string StyleOpen = "<!-- style: ";
+
+        // The comment line that holds the level of a paragraph that is no list item, right above it: "<!-- level: 2 -->".
+        private const string LevelOpen = "<!-- level: ";
+
+        // The line that opens the resources block (Written.Resources), and a picture's label's start: "img-" and a
+        // hash of its data (Label).
+        internal const string ResourcesLine = "<!-- resources -->";
+        private const string LabelOpen = "img-";
 
         /// <summary>
         /// Markdown that comes from a file: written as <see cref="Format"/>, read by
@@ -253,7 +283,7 @@ namespace Editor.Core.Formats
         public static bool Shows(string key)
         {
             return MarkOf(key) >= 0 || key == SpecTable.Link || key == SpecTable.Heading
-                || key == SpecTable.List || key == SpecTable.Level || key == SpecTable.Quote || key == "src" || key == "alt";
+                || key == SpecTable.List || key == SpecTable.Level || key == SpecTable.Quote || key == "src" || key == "alt" || key == SpecTable.Display;
         }
 
         /// <summary>
@@ -269,7 +299,8 @@ namespace Editor.Core.Formats
         /// </summary>
         public static Parsed Read(string text)
         {
-            return Parse(text, false);
+            var defs = new List<string>();
+            return Parse(Unresourced(text, defs), false, defs);
         }
 
         /// <summary>
@@ -282,8 +313,9 @@ namespace Editor.Core.Formats
         /// </summary>
         public static Parsed ReadFile(string text)
         {
-            text = text.Replace("\r\n", "\n");
-            var parsed = Parse(text, true);
+            var defs = new List<string>();
+            text = Unresourced(text.Replace("\r\n", "\n"), defs);
+            var parsed = Parse(text, true, defs);
             var specs = SpecTable.Standard();
             var items = new List<Item>();
             var b = -1;
@@ -297,7 +329,7 @@ namespace Editor.Core.Formats
                 var source = text.Substring(parsed.BlockAt[b], to - parsed.BlockAt[b]);
                 while (source.Length > 0 && source[source.Length - 1] <= ' ') source = source.Substring(0, source.Length - 1);
                 var raw = end > i + 1 && parsed.Items[i + 1].Type == Raw;
-                var one = raw ? null : Parse(source, true);
+                var one = raw ? null : Parse(source, true, defs);
                 var flow = new Flow(Doc.Body);
                 flow.Items.Clear();
                 if (!raw) flow.Items.AddRange(one.Items);
@@ -310,9 +342,13 @@ namespace Editor.Core.Formats
                 // A pipe table keeps the exact rule: a delimiter line of its own (:--) locks it.
                 var table = !raw && one.Items.Count == 2 && one.Items[1].Type == TableGrid.Type
                     && (Ordinal.IndexOf(source, "<table>", 0) == 0 || (Ordinal.IndexOf(source, SizesOpen, 0) == 0 && Ordinal.IndexOf(source, "-->\n<table>", 0) > 0));
-                var same = table && written.Losses.Count == 0 && Same(Parse(written.Text, false).Items, one.Items);
+                var same = table && written.Losses.Count == 0 && Same(Parse(written.Text, false, defs).Items, one.Items);
                 var normal = raw ? null : Normal(source, continues);
-                var keep = !raw && (source.Length == 0 || (one.BlockAt.Count == 1 && one.Losses.Count == 0 && written.Losses.Count == 0 && (same || Alike(written.Text, normal) || Spelled(written.Text, normal, one.Items))));
+                // A horizontal line stays as it is spelled (*** or - - -), though the writer writes only ---.
+                var rule = !raw && one.Items.Count == 2 && one.Items[1].Type == Rule;
+                // So does a Display equation on lines of its own ($$, its LaTeX on lines, $$), which the writer writes on three.
+                var shown = !raw && one.Items.Count == 2 && one.Items[1].Type == Equation && one.Items[1].Props.Get(SpecTable.Display) != null;
+                var keep = !raw && (source.Length == 0 || rule || shown || (one.BlockAt.Count == 1 && one.Losses.Count == 0 && written.Losses.Count == 0 && (same || Alike(written.Text, normal) || Alike(Inlined(written), normal) || Spelled(written.Text, normal, one.Items, defs))));
                 for (var k = i; keep && k < end; k++) items.Add(parsed.Items[k]);
                 if (!keep) items.Add(Item.OfBreak(Props.Empty));
                 if (!keep) items.Add(Item.OfObject(null, Raw, Props.Empty.With(SpecTable.Locked, SpecTable.On), source));
@@ -331,6 +367,17 @@ namespace Editor.Core.Formats
             return true;
         }
 
+        // The writer's text with each picture it names by a label written with its src, as a file written before the
+        // resources block holds it, so such a block stays editable.
+        private static string Inlined(Written written)
+        {
+            var defs = new List<string>();
+            Unresourced(written.Resources, defs);
+            var text = written.Text;
+            for (var d = 0; d < defs.Count; d += 2) text = text.Replace("][" + defs[d] + "]", "](" + Url(defs[d + 1]) + ")");
+            return text;
+        }
+
         // True when two reads hold the same items: kind, text, type, source and props.
         private static bool Same(List<Item> a, List<Item> b)
         {
@@ -344,9 +391,9 @@ namespace Editor.Core.Formats
         // span's fence and padding, and a code span closed before a line break and opened after it;
         // and the writer's text reads as the source's items, so a save keeps the block's bytes.
         // Null (a control character) is never.
-        private static bool Spelled(string written, string normal, List<Item> read)
+        private static bool Spelled(string written, string normal, List<Item> read, List<string> defs)
         {
-            return normal != null && Spelling(written) == Spelling(normal) && Same(Parse(written, true).Items, read);
+            return normal != null && Spelling(written) == Spelling(normal) && Same(Parse(written, true, defs).Items, read);
         }
 
         // A block's text with the spellings Spelled allows made one: each code span as its text
@@ -391,6 +438,13 @@ namespace Editor.Core.Formats
         private static string Normal(string source, bool continues)
         {
             var lines = source.Split('\n');
+
+            // A paragraph's level comment is the writer's own line, above the block's own lines.
+            if (lines.Length > 1 && LevelIn(lines[0]) != null)
+            {
+                var rest = Normal(source.Substring(lines[0].Length + 1), continues);
+                return rest == null ? null : lines[0] + "\n" + rest;
+            }
 
             // A SMILES fence is the writer's own block: its lines never join.
             if (lines[0] == Fence || lines[0] == "<table>" || (lines.Length > 1 && lines[1] == "<table>" && Ordinal.IndexOf(lines[0], SizesOpen, 0) == 0)) return source;
@@ -559,8 +613,16 @@ namespace Editor.Core.Formats
             return held;
         }
 
-        // The reader; for a file it marks fences and front matter raw (source null), and ReadFile the rest.
-        private static Parsed Parse(string text, bool file)
+        // The reader; for a file it marks fences and front matter raw (source null), and ReadFile the rest. A picture
+        // named by a label takes its src from defs (label, src pairs; Unresourced), or is left out with a loss line; a
+        // table cell's text, read on its own, leaves that to the table's reader (defs null).
+        private static Parsed Parse(string text, bool file, List<string> defs)
+        {
+            return Parse(text, file, defs, 0);
+        }
+
+        // As Parse, in a cell depth tables deep (TableGrid.Depth): a table deeper than TableGrid.Deepest is read as text.
+        private static Parsed Parse(string text, bool file, List<string> defs, int depth)
         {
             var items = new List<Item>();
             var blockAt = new List<int>();
@@ -570,6 +632,8 @@ namespace Editor.Core.Formats
             var at = 0;
             Props sized = null;
             var sizedAt = 0;
+            string level = null;
+            var levelAt = 0;
 
             // hard: the open text's last line ended in two spaces, a line break (CommonMark).
             var hard = false;
@@ -579,7 +643,7 @@ namespace Editor.Core.Formats
 
                 // A table's sizes: a comment line right above a table belongs to its block.
                 int shut;
-                var table = Ordinal.IndexOf(line, SizesOpen, 0) == 0 && line.Length > SizesOpen.Length + 3 && line.Substring(line.Length - 3) == "-->" && i + 2 < lines.Length && (IsTable(lines[i + 1], lines[i + 2]) || HtmlRows(lines, i + 1, new List<string>(), out shut) != null);
+                var table = Ordinal.IndexOf(line, SizesOpen, 0) == 0 && line.Length > SizesOpen.Length + 3 && line.Substring(line.Length - 3) == "-->" && i + 2 < lines.Length && depth < TableGrid.Deepest && (IsTable(lines[i + 1], lines[i + 2]) || HtmlShape(lines, i + 1, out shut) != null);
                 if (table)
                 {
                     sized = TableGrid.Read(line.Substring(SizesOpen.Length, line.Length - SizesOpen.Length - 3));
@@ -588,8 +652,19 @@ namespace Editor.Core.Formats
                     continue;
                 }
 
+                // A paragraph's level: a comment line right above a block that opens with text and is no list item. A
+                // paragraph may start with a "|"; a pipe table may not (review F-003).
+                var next = i + 1 < lines.Length ? lines[i + 1] : "";
+                if (open == null && LevelIn(line) != null && Ordinal.Trim(next).Length > 0 && !IsList(new Markers(next).Shape) && FenceOf(next).Length == 0 && !IsTable(next, i + 2 < lines.Length ? lines[i + 2] : null) && Ordinal.IndexOf(next, "<!--", 0) != 0 && next != "<table>")
+                {
+                    level = LevelIn(line);
+                    levelAt = at;
+                    at += line.Length + 1;
+                    continue;
+                }
+
                 // A table HtmlTable wrote: one block, from <table> to </table>.
-                var html = HtmlRows(lines, i, losses, out shut);
+                var html = HtmlRows(lines, i, losses, depth, out shut);
                 if (html != null)
                 {
                     if (open != null) Inline(open, items, losses);
@@ -611,7 +686,9 @@ namespace Editor.Core.Formats
                     continue;
                 }
 
-                if (IsTable(line, i + 1 < lines.Length ? lines[i + 1] : null))
+                var pipe = IsTable(line, i + 1 < lines.Length ? lines[i + 1] : null);
+                if (pipe && depth >= TableGrid.Deepest && !losses.Contains(TableDepth)) losses.Add(TableDepth);
+                if (pipe && depth < TableGrid.Deepest)
                 {
                     if (open != null) Inline(open, items, losses);
                     open = null;
@@ -649,6 +726,37 @@ namespace Editor.Core.Formats
                     continue;
                 }
 
+                // Display math (Word's Display equation) is a block of its own: a line of only $$ to the next one, its
+                // lines joined by a space, or $$x$$ on one line. A blank line before the closing $$ leaves it text.
+                var mathEnd = DisplayEnd(lines, i);
+                if (mathEnd >= 0)
+                {
+                    if (open != null) Inline(open, items, losses);
+                    open = null;
+                    blockAt.Add(level != null ? levelAt : at);
+                    items.Add(Item.OfBreak(Props.Empty));
+                    items.Add(Item.OfObject(null, Equation, Props.Empty.With(SpecTable.Display, SpecTable.On), DisplaySource(lines, i, mathEnd)));
+                    level = null;
+                    for (; i <= mathEnd; i++) at += lines[i].Length + 1;
+                    i--;
+                    continue;
+                }
+
+                // A horizontal line (CommonMark's thematic break) is a block of its own. Right under a paragraph's text,
+                // dashes only would make that text a heading in CommonMark (setext), which this reader does not have: there
+                // they stay the paragraph's text, as before.
+                if (IsBreakLine(line) && !(open != null && Dashes(line)))
+                {
+                    if (open != null) Inline(open, items, losses);
+                    open = null;
+                    blockAt.Add(level != null ? levelAt : at);
+                    items.Add(Item.OfBreak(Props.Empty));
+                    items.Add(Item.OfObject(null, Rule, Props.Empty, ""));
+                    level = null;
+                    at += line.Length + 1;
+                    continue;
+                }
+
                 if (line == Fence && i + 2 < lines.Length && lines[i + 1].Length > 0 && lines[i + 2] == "```")
                 {
                     if (open != null) Inline(open, items, losses);
@@ -682,8 +790,9 @@ namespace Editor.Core.Formats
                     open = null;
                     if (i == 0 || length > 0)
                     {
-                        blockAt.Add(at);
-                        items.Add(Item.OfBreak(head.Shape));
+                        blockAt.Add(level != null ? levelAt : at);
+                        items.Add(Item.OfBreak(level != null ? head.Shape.With(SpecTable.Level, level) : head.Shape));
+                        level = null;
                         if (head.Shape.Get(SpecTable.Heading) != null) Inline(head.Rest, items, losses);
                         else if (head.Marked ? head.Rest.Length > 0 : plain) open = head.Rest;
                     }
@@ -694,7 +803,155 @@ namespace Editor.Core.Formats
             }
 
             if (open != null) Inline(open, items, losses);
+            if (defs != null) Resolve(items, defs, losses);
             return new Parsed(items, blockAt, losses);
+        }
+
+        // True for a thematic break (CommonMark): up to three spaces, then three or more of one of - * _, with only
+        // spaces and tabs between and after them.
+        private static bool IsBreakLine(string line)
+        {
+            var i = 0;
+            while (i < 3 && i < line.Length && line[i] == ' ') i++;
+            if (i == line.Length || "-*_".IndexOf(line[i]) < 0) return false;
+            var mark = line[i];
+            var count = 0;
+            for (; i < line.Length; i++)
+            {
+                if (line[i] == mark) count++;
+                else if (line[i] != ' ' && line[i] != '\t') return false;
+            }
+
+            return count >= 3;
+        }
+
+        // True for a setext heading's underline of dashes: up to three spaces, dashes with none between, then spaces.
+        private static bool Dashes(string line)
+        {
+            var lead = 0;
+            while (lead < line.Length && line[lead] == ' ') lead++;
+            var text = Ordinal.Trim(line);
+            for (var i = 0; i < text.Length; i++) if (text[i] != '-') return false;
+            return text.Length > 0 && lead <= 3;
+        }
+
+        // A level comment line's level, "2" to "9"; null for any other line.
+        private static string LevelIn(string line)
+        {
+            var value = line.Length == LevelOpen.Length + 5 && Ordinal.At(line, LevelOpen, 0) && Ordinal.At(line, " -->", LevelOpen.Length + 1) ? line.Substring(LevelOpen.Length, 1) : null;
+            return value != null && SpecTable.LevelOf(value) > 1 ? value : null;
+        }
+
+        /// <summary>
+        /// The text with its resources block (<see cref="Written.Resources"/>) cut out: the last line that is exactly
+        /// "&lt;!-- resources --&gt;", and the blank lines and lines "[img-…]: src" right after it; lines after those
+        /// stay text. Each definition's label and src go in <paramref name="defs"/>, in order. A text with no such
+        /// line outside a code fence is as it is. A line may end in CR.
+        /// </summary>
+        public static string Unresourced(string text, List<string> defs)
+        {
+            int start;
+            int stop;
+            return Unresourced(text, defs, out start, out stop);
+        }
+
+        /// <summary>As <see cref="Unresourced(string, List{string})"/>; the block is text[start..stop), start -1 for none.</summary>
+        internal static string Unresourced(string text, List<string> defs, out int start, out int stop)
+        {
+            // A marker line inside a code fence is the fence's text (FenceOf; an unclosed fence runs to the end, as the reader reads it).
+            start = -1;
+            stop = text.Length;
+            var fence = "";
+            for (var at = PastFrontMatter(text); at <= text.Length;)
+            {
+                var end = Ordinal.IndexOf(text, "\n", at);
+                if (end < 0) end = text.Length;
+                var line = LineOf(text, at, end);
+                if (fence.Length > 0 && Shuts(line, fence)) fence = "";
+                else if (fence.Length == 0 && FenceIn(text, at, end).Length > 0) fence = FenceIn(text, at, end);
+                else if (fence.Length == 0 && line == ResourcesLine) start = at;
+                at = end + 1;
+            }
+
+            if (start < 0) return text;
+            var from = start;
+            while (from < text.Length)
+            {
+                var end = Ordinal.IndexOf(text, "\n", from);
+                if (end < 0) end = text.Length;
+                var line = LineOf(text, from, end);
+                var shut = line.IndexOf(']');
+                var defined = Ordinal.At(line, "[" + LabelOpen, 0) && shut > 0 && Ordinal.At(line, "]: ", shut);
+                if (defined) defs.Add(line.Substring(1, shut - 1));
+                if (defined) defs.Add(Ordinal.Trim(line.Substring(shut + 3)));
+                if (!defined && from > start && Ordinal.Trim(line).Length > 0)
+                {
+                    stop = from;
+                    break;
+                }
+
+                from = end + 1;
+            }
+
+            return text.Substring(0, start) + (stop < text.Length ? text.Substring(stop) : "");
+        }
+
+        // The line text[from..end), less a CR that ends it.
+        private static string LineOf(string text, int from, int end)
+        {
+            if (end > from && text[end - 1] == '\r') end--;
+            return text.Substring(from, end - from);
+        }
+
+        /// <summary>
+        /// <paramref name="text"/> with <paramref name="resources"/> (<see cref="Written.Resources"/>) after it, a
+        /// blank line apart, as a file holds them. A text with a resources block of its own (a whole file) is as it is.
+        /// </summary>
+        public static string WithResources(string text, string resources)
+        {
+            return resources.Length == 0 || Unresourced(text, new List<string>()).Length < text.Length ? text : text + "\n\n" + resources;
+        }
+
+        // Gives each picture named by a label (Inline: its src a \u0001 and the label) the src defs give that label,
+        // in a table's cells too; one no definition gives, or whose src the editor does not keep, is left out with a
+        // loss line. True when it changed an item.
+        private static bool Resolve(List<Item> items, List<string> defs, List<string> losses)
+        {
+            var changed = false;
+            for (var i = items.Count - 1; i >= 0; i--)
+            {
+                var item = items[i];
+                var src = item.Type == Image ? item.Props.Get("src") : null;
+                if (item.Type == TableGrid.Type && item.Text != null && Ordinal.IndexOf(item.Text, "\\u0001", 0) >= 0)
+                {
+                    var rows = item.Text.Split('\n');
+                    var grid = new Chunks();
+                    for (var r = 0; r < rows.Length; r++)
+                    {
+                        var cells = rows[r].Split('\t');
+                        for (var c = 0; c < cells.Length; c++)
+                        {
+                            var cell = TableGrid.Items(cells[c]);
+                            if (Resolve(cell, defs, losses)) cells[c] = TableGrid.Code(cell);
+                            grid.Add((c > 0 ? "\t" : r > 0 ? "\n" : "") + cells[c]);
+                        }
+                    }
+
+                    items[i] = Item.OfObject(item.Id, item.Type, item.Props, grid.Text);
+                    changed = true;
+                }
+
+                if (src == null || src.Length == 0 || src[0] != '\u0001') continue;
+                var d = 0;
+                while (d < defs.Count && defs[d] != src.Substring(1)) d += 2;
+                var found = d < defs.Count && SpecTable.SafeImage(defs[d + 1]);
+                if (found) items[i] = Item.OfObject(item.Id, item.Type, item.Props.With("src", defs[d + 1]), item.Text);
+                else items.RemoveAt(i);
+                if (!found && !losses.Contains(d < defs.Count ? ImageSrc : ImageReference)) losses.Add(d < defs.Count ? ImageSrc : ImageReference);
+                changed = true;
+            }
+
+            return changed;
         }
 
         /// <summary>
@@ -729,7 +986,6 @@ namespace Editor.Core.Formats
                 var shape = head < 0 ? Props.Empty : flow.Items[head].Props;
                 var align = shape.Get(SpecTable.Align);
                 if (align == "center" || align == "right") Lose(losses, "align", b + 1);
-                if (shape.Get(SpecTable.Level) != null && !IsList(shape)) Lose(losses, "indent", b + 1);
 
                 // lead: only spaces so far; number: spaces, then digits only (Escaped).
                 var line = new Line();
@@ -768,6 +1024,9 @@ namespace Editor.Core.Formats
                 // (Commands.Hide). A table or a SMILES there is left out, with a loss line, as before.
                 var after = false;
                 var shut = "";
+
+                // whole: the block holds a table, a SMILES fence or a locked block, which no level comment goes above.
+                var whole = false;
                 for (var i = starts[b] + 1; i < end; i++)
                 {
                     var item = flow.Items[i];
@@ -777,8 +1036,10 @@ namespace Editor.Core.Formats
                         var source = doc == null && item.Text != null ? item.Text : item.Type == TableGrid.Type ? TableGrid.Source(doc, flow.Path + "/" + item.Id, specs, Shows) : ParaText.Source(doc, flow.Path, item, specs);
                         var apart = !alone && plain.Length > 1 && Prefix(shape).Length == 0 && item.Props.Get(SpecTable.Locked) != null;
                         var form = Form(item, source, NextChar(flow, i, end, specs), alone, specs);
+                        if (form == "---" && b == 0) form = "***";
                         if (form == null) Lose(losses, item.Type == Equation ? "equation" : item.Type == Note ? "notes" : item.Type, b + 1);
                         if (form == null) continue;
+                        whole = whole || item.Type == TableGrid.Type || item.Type == Smiles || item.Props.Get(SpecTable.Locked) != null;
 
                         // A table's sizes ride in a comment line just above it, which a Markdown viewer hides.
                         var sizes = item.Type != TableGrid.Type ? null : doc == null ? TableGrid.Sizes(item.Props) : TableGrid.Sizes(doc, flow.Path + "/" + item.Id, item, specs);
@@ -796,8 +1057,9 @@ namespace Editor.Core.Formats
                         closer = null;
                         lead = number = bang = br = false;
                         link = null;
-                        if (form[0] == '$') delims.Add(line.Length);
-                        if (form[0] == '$') delims.Add(line.Length + form.Length - 1);
+                        var dollars = form[0] == '$' && form[1] != '$';
+                        if (dollars) delims.Add(line.Length);
+                        if (dollars) delims.Add(line.Length + form.Length - 1);
                         line.Add(form);
                         map.Add(i);
                         content.Add(ParaText.Island);
@@ -940,11 +1202,23 @@ namespace Editor.Core.Formats
                 var prefix = Prefix(shape);
                 var style = Style(shape);
                 block = block.Length > 0 ? prefix + block + style : style.Length > 0 ? prefix + style.Substring(1) : prefix.Length > 0 ? prefix.Substring(0, prefix.Length - 1) : EmptyBlock;
+
+                // The level of a paragraph that is no list item: a comment line right above it, which a viewer hides.
+                var level = IsList(shape) ? 1 : SpecTable.LevelOf(shape.Get(SpecTable.Level));
+                if (level > 1 && whole) Lose(losses, "indent", b + 1);
+                else if (level > 1) block = LevelOpen + SpecTable.LevelValue(level) + " -->\n" + block;
                 text.Add((b == 0 ? "" : unclosed + "\n\n") + block);
                 unclosed = Unclosed(block, b == 0);
             }
 
+            // The resources block: a line "[label]: src" per data: picture, in a table's cells too, each once and sorted.
+            var defined = new List<string>();
+            Define(objects, defined, losses);
+            var resources = "";
+            for (var i = 0; i < defined.Count; i++) resources += "\n" + defined[i];
+            resources = resources.Length == 0 ? "" : ResourcesLine + resources;
             var written = new Written(text.Text, content.Text, map, starts, losses, objects);
+            written.Resources = resources;
             written.Joined = joined;
             written.Scanned = scanned[0];
             return written;
@@ -1000,7 +1274,7 @@ namespace Editor.Core.Formats
         // "1" to "6", so such a value writes as a paragraph.
         private static string Hashes(string level)
         {
-            var n = level != null && level.Length == 1 ? "123456".IndexOf(level[0]) + 1 : 0;
+            var n = level == SpecTable.Title ? 1 : level == SpecTable.Subtitle ? 2 : level != null && level.Length == 1 ? "123456".IndexOf(level[0]) + 1 : 0;
             return "######".Substring(0, n);
         }
 
@@ -1025,16 +1299,20 @@ namespace Editor.Core.Formats
             var indent = "";
             for (var l = SpecTable.LevelOf(shape.Get(SpecTable.Level)); l > 1; l--) indent += "  ";
             return (shape.Get(SpecTable.Quote) != null ? "> " : "")
-                + (IsList(shape) ? indent + (list == "bullet" ? "- " : SpecTable.SuffixOf(list) == ")" ? "1) " : "1. ") : "")
+                + (IsList(shape) ? indent + (SpecTable.IsBullet(list) ? "- " : SpecTable.SuffixOf(list) == ")" ? "1) " : "1. ") : "")
                 + (hashes.Length > 0 ? hashes + " " : "");
         }
 
-        // A numbered style Markdown lacks (a counter but 1, or no suffix), as a comment that ends
-        // the item's line: " <!-- list: a) -->". "" for any other block.
+        // A style Markdown lacks, as comments that end the block's line: a Title or Subtitle heading's
+        // (" <!-- style: title -->", on a # or ## heading), then a list's (a counter but 1, no suffix, or a bullet
+        // but Word's default: " <!-- list: a) -->", " <!-- list: square -->"). "" for any other block.
         private static string Style(Props shape)
         {
             var list = shape.Get(SpecTable.List);
-            return SpecTable.Ordered(list) && list != "number" && list != "1)" ? " " + ListOpen + list + " -->" : "";
+            var heading = shape.Get(SpecTable.Heading);
+            var named = heading == SpecTable.Title || heading == SpecTable.Subtitle ? " " + StyleOpen + heading + " -->" : "";
+            var lacks = SpecTable.Ordered(list) ? list != "number" && list != "1)" : SpecTable.IsBullet(list) && list != "bullet";
+            return named + (lacks ? " " + ListOpen + list + " -->" : "");
         }
 
         private static bool IsList(Props shape)
@@ -1286,7 +1564,8 @@ namespace Editor.Core.Formats
 
         // An object's Markdown, or null when the text cannot hold it. An equation whose source
         // the reader would read back the same: not empty, no space at its ends, no $, no \ at its
-        // end, and no digit as the next character. A SMILES alone in a paragraph with no markers,
+        // end, and no digit as the next character; a Display one alone in a paragraph with no markers is $$, its source
+        // and $$ on lines of their own, when its source holds no $$. A horizontal line alone in such a paragraph. A SMILES alone in a paragraph with no markers,
         // with a source of one line and no backtick. An image with a safe src. A table alone in
         // such a paragraph, with a row and a column. A note never. A locked object (raw) is its source.
         private static string Form(Item item, string source, string next, bool alone, SpecTable specs)
@@ -1294,21 +1573,59 @@ namespace Editor.Core.Formats
             if (item.Props.Get(SpecTable.Locked) != null) return source != null && source.Length > 0 ? source : null;
             if (item.Type == TableGrid.Type) return alone && source != null ? Pipe(source, specs) ?? HtmlTable(source, specs) : null;
             var last = source.Length > 0 ? source[source.Length - 1] : ' ';
+            if (item.Type == Equation && alone && item.Props.Get(SpecTable.Display) != null && Ordinal.Trim(source).Length > 0 && Ordinal.IndexOf(source, "$$", 0) < 0) return "$$\n" + source + "\n$$";
             if (item.Type == Equation && source.Length > 0 && source[0] != ' ' && last != ' ' && last != '\\' && source.IndexOf('$') < 0 && (next.Length == 0 || Digits.IndexOf(next[0]) < 0)) return "$" + source + "$";
             if (item.Type == Smiles && alone && source.Length > 0 && source.IndexOf('`') < 0) return Fence + "\n" + source + "\n```";
+            if (item.Type == Rule) return alone ? "---" : null;
             var src = item.Props.Get("src");
             if (item.Type != Image || src == null || !SpecTable.SafeImage(src)) return null;
 
             var alt = item.Props.Get("alt") ?? "";
             var written = "";
             for (var i = 0; i < alt.Length; i++) written += ("\\[]".IndexOf(alt[i]) >= 0 ? "\\" : "") + alt.Substring(i, 1);
-            return "![" + written + "](" + Url(src) + ")";
+            return "![" + written + "]" + (Ordinal.At(src, "data:", 0) ? "[" + Label(src) + "]" : "(" + Url(src) + ")");
+        }
+
+        // A picture's label: "img-" and two hashes of its data, so the same picture has one label in every save and on
+        // every host. Each hash stays below 2^37, so a double holds it exactly on .NET and in JavaScript alike.
+        private static string Label(string src)
+        {
+            double a = 0;
+            double b = 0;
+            for (var i = 0; i < src.Length; i++)
+            {
+                a = ((a * 31) + (int)src[i]) % 1000000007;
+                b = ((b * 37) + (int)src[i]) % 1000000007;
+            }
+
+            return LabelOpen + a.ToString() + "-" + b.ToString();
+        }
+
+        // Adds "[label]: src" for each data: picture of the items (in a table's cells too) to lines, once each and
+        // sorted. Two pictures with one label add a loss line.
+        private static void Define(List<Item> items, List<string> lines, List<string> losses)
+        {
+            for (var i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                var src = item.Props.Get("src");
+                if (item.Type == TableGrid.Type && item.Text != null) foreach (var code in TableGrid.Codes(item.Text)) Define(TableGrid.Items(code), lines, losses);
+
+                if (item.Type != Image || item.Props.Get(SpecTable.Locked) != null || src == null || !Ordinal.At(src, "data:", 0) || !SpecTable.SafeImage(src)) continue;
+                var line = "[" + Label(src) + "]: " + src;
+                var at = 0;
+                while (at < lines.Count && string.CompareOrdinal(lines[at], line) < 0) at++;
+                var label = line.Substring(0, line.IndexOf(']') + 1);
+                if (at < lines.Count && lines[at] == line) continue;
+                if (((at < lines.Count && Ordinal.At(lines[at], label, 0)) || (at > 0 && Ordinal.At(lines[at - 1], label, 0))) && !losses.Contains(ImageId)) losses.Add(ImageId);
+                lines.Insert(at, line);
+            }
         }
 
         // A table's grid source as a pipe table: row 1, the delimiter line, then the other
         // rows. A cell is its one paragraph's Markdown between "| " and " |", a line break as <br>
-        // and | as \|. Null when a cell has more than one paragraph or a shaped one (a heading, a
-        // list, a quote): HtmlTable writes that table.
+        // and | as \|. Null when a cell has more than one paragraph, a shaped one (a heading, a
+        // list, a quote) or an object (critic F3: its source may hold a | or a line): HtmlTable writes that table.
         private static string Pipe(string source, SpecTable specs)
         {
             var rows = source.Split('\n');
@@ -1322,8 +1639,8 @@ namespace Editor.Core.Formats
                 {
                     var items = TableGrid.Items(cells[c]);
                     var paragraphs = 0;
-                    for (var i = 0; i < items.Count; i++) if (items[i].Kind == ItemKind.Break) paragraphs++;
-                    if (paragraphs > 1 || Prefix(items[0].Props).Length > 0) return null;
+                    for (var i = 0; i < items.Count; i++) paragraphs += items[i].Kind == ItemKind.Break ? 1 : items[i].Kind == ItemKind.Object ? 2 : 0;
+                    if (paragraphs > 1 || Prefix(items[0].Props).Length > 0 || items[0].Props.Get(SpecTable.Level) != null) return null;
                     var cell = CellText(items, specs).Replace("\\\n", "<br>").Replace("|", "\\|");
                     line += " " + cell + " |";
                     rule += " --- |";
@@ -1369,14 +1686,12 @@ namespace Editor.Core.Formats
             return Write(flow, specs, null).Text;
         }
 
-        // A cell's Markdown as its code (TableGrid.Code): its blocks, read as Read reads text. An
-        // object in it is left out, with a loss line: a cell holds text only.
-        private static string CellCode(string text, List<string> losses)
+        // A cell's Markdown as its code (TableGrid.Code): its blocks, read as Read reads text, objects
+        // and nested tables too, depth tables deep. A picture named by a label gets its data once the whole text is read (Resolve).
+        private static string CellCode(string text, List<string> losses, int depth)
         {
-            var read = Parse(text, false);
-            var items = new List<Item>();
-            for (var i = 0; i < read.Items.Count; i++) if (read.Items[i].Kind != ItemKind.Object) items.Add(read.Items[i]);
-            if (items.Count < read.Items.Count && !losses.Contains(CellObject)) losses.Add(CellObject);
+            var read = Parse(text, false, null, depth);
+            var items = read.Items;
             for (var i = 0; i < read.Losses.Count; i++) if (!losses.Contains(read.Losses[i])) losses.Add(read.Losses[i]);
             if (items.Count == 0) items.Add(Item.OfBreak(Props.Empty));
             return TableGrid.Code(items);
@@ -1394,39 +1709,74 @@ namespace Editor.Core.Formats
             }
 
             var items = new List<Item> { Item.OfBreak(Props.Empty) };
-            var before = losses.Count;
             Inline(text, items, losses);
-            var kept = new List<Item>();
-            for (var i = 0; i < items.Count; i++) if (items[i].Kind != ItemKind.Object) kept.Add(items[i]);
-            if (kept.Count < items.Count && !losses.Contains(CellObject)) losses.Add(CellObject);
-            return TableGrid.Code(kept);
+            return TableGrid.Code(items);
         }
 
         // The rows of an HTML table HtmlTable writes, from line start: each a list of cell codes.
-        // Null when the lines are not exactly that shape. end is the line of </table>.
-        private static List<List<string>> HtmlRows(string[] lines, int start, List<string> losses, out int end)
+        // Null when the lines are not exactly that shape (HtmlShape), or in a cell depth tables deep that holds no more
+        // (TableGrid.Deepest). end is the line of </table>.
+        private static List<List<string>> HtmlRows(string[] lines, int start, List<string> losses, int depth, out int end)
         {
             end = -1;
             if (start >= lines.Length || lines[start] != "<table>") return null;
+            if (depth >= TableGrid.Deepest && !losses.Contains(TableDepth)) losses.Add(TableDepth);
+            if (depth >= TableGrid.Deepest) return null;
+            // A local, not `out end` passed on: Cs2Jsc 1.1.25 fails converting this method that way (UNK0001, achieveai/NScript#218).
+            int shut;
+            var shape = HtmlShape(lines, start, out shut);
+            if (shape == null) return null;
+            end = shut;
             var rows = new List<List<string>>();
+            for (var r = 0; r < shape.Count; r++)
+            {
+                var row = new List<string>();
+                for (var c = 0; c < shape[r].Count; c += 2)
+                {
+                    var body = new Chunks();
+                    for (var k = shape[r][c]; k >= 0 && k < shape[r][c + 1]; k++) body.Add((k > shape[r][c] ? "\n" : "") + lines[k]);
+                    row.Add(shape[r][c] < 0 ? TableGrid.Empty : CellCode(body.Text, losses, depth + 1));
+                }
+
+                rows.Add(row);
+            }
+
+            return rows;
+        }
+
+        // The shape of an HTML table HtmlTable writes, from line start, reading no cell: per row, each cell's first body
+        // line and the line after its last (-1 and -1 for an empty cell). Null when the lines are not exactly that shape;
+        // end is the line of </table>. A table that is not that shape so costs one pass, not a read of its cells: a nest
+        // whose closing lines are broken was read again from each inner <table> line, at each depth (review round 2).
+        private static List<List<int>> HtmlShape(string[] lines, int start, out int end)
+        {
+            end = -1;
+            if (start >= lines.Length || lines[start] != "<table>") return null;
+            var rows = new List<List<int>>();
             var i = start + 1;
             while (i < lines.Length && lines[i] == "<tr>")
             {
-                var row = new List<string>();
+                var row = new List<int>();
                 for (i++; i < lines.Length && lines[i] != "</tr>"; i++)
                 {
                     if (lines[i] == "<td></td>")
                     {
-                        row.Add(TableGrid.Empty);
+                        row.Add(-1);
+                        row.Add(-1);
                         continue;
                     }
 
+                    // Its </td> by depth: a cell may hold a table HtmlTable wrote, whose cells open and close too.
                     var close = i + 1;
-                    while (close < lines.Length && lines[close] != "</td>") close++;
+                    for (var open = 1; close < lines.Length; close++)
+                    {
+                        if (lines[close] == "<td>") open++;
+                        if (lines[close] == "</td>" && --open == 0) break;
+                    }
+
                     if (lines[i] != "<td>" || close >= lines.Length || close < i + 4 || lines[i + 1].Length > 0 || lines[close - 1].Length > 0) return null;
-                    var body = "";
-                    for (var k = i + 2; k < close - 1; k++) body += (k > i + 2 ? "\n" : "") + lines[k];
-                    row.Add(CellCode(body, losses));
+                    row.Add(i + 2);
+                    row.Add(close - 1);
                     i = close;
                 }
 
@@ -1512,6 +1862,37 @@ namespace Editor.Core.Formats
         {
             for (var j = i + 1; j < end; j++) if (ParaText.IsText(flow.Items[j], specs)) return flow.Items[j].Text;
             return "";
+        }
+
+        // The line that closes display math opened at line i: i itself for $$x$$ on one line, else the next line of only
+        // $$ before a blank line, with a line between; -1 when line i opens none.
+        private static int DisplayEnd(string[] lines, int i)
+        {
+            var line = Ordinal.Trim(lines[i]);
+            if (!Ordinal.At(line, "$$", 0)) return -1;
+            if (line.Length > 4 && Ordinal.At(line, "$$", line.Length - 2))
+            {
+                var inner = line.Substring(2, line.Length - 4);
+                return Ordinal.Trim(inner).Length > 0 && Ordinal.IndexOf(inner, "$$", 0) < 0 ? i : -1;
+            }
+
+            if (line != "$$") return -1;
+            for (var j = i + 1; j < lines.Length && Ordinal.Trim(lines[j]).Length > 0; j++) if (Ordinal.Trim(lines[j]) == "$$") return j > i + 1 ? j : -1;
+            return -1;
+        }
+
+        // Display math's LaTeX, from line i to its closing line end (DisplayEnd).
+        private static string DisplaySource(string[] lines, int i, int end)
+        {
+            if (end == i)
+            {
+                var line = Ordinal.Trim(lines[i]);
+                return Ordinal.Trim(line.Substring(2, line.Length - 4));
+            }
+
+            var text = "";
+            for (var j = i + 1; j < end; j++) text += (text.Length > 0 ? " " : "") + Ordinal.Trim(lines[j]);
+            return text;
         }
 
         // Each literal $ the reader could take as opening math gets a \, from the right: one
@@ -1629,6 +2010,7 @@ namespace Editor.Core.Formats
 
                 // An image, or an equation: one object unit; an unsafe image, none.
                 var shut = close < 0 && text[i] == '!' && i + 1 < text.Length && text[i + 1] == '[' ? Close(text, i + 1) : -1;
+                var named = shut < 0 && close < 0 && text[i] == '!' && i + 1 < text.Length && text[i + 1] == '[' ? Named(text, i + 1) : -1;
                 var stop = shut < 0 ? -1 : End(text, shut + 1);
                 var src = stop < 0 ? "" : Unescaped(text.Substring(shut + 2, stop - shut - 2));
                 var next = -1;
@@ -1639,6 +2021,13 @@ namespace Editor.Core.Formats
                     if (SpecTable.SafeImage(src)) found = Item.OfObject(null, Image, Props.Empty.With("src", src).With("alt", ParaText.Alt(alt)), "");
                     else if (!losses.Contains(ImageSrc)) losses.Add(ImageSrc);
                     next = stop + 1;
+                }
+                else if (named >= 0)
+                {
+                    // A picture named by its label: Resolve gives it its src.
+                    var label = text.IndexOf(']', named + 2);
+                    found = Item.OfObject(null, Image, Props.Empty.With("src", "\u0001" + text.Substring(named + 2, label - named - 2)).With("alt", ParaText.Alt(Unescaped(text.Substring(i + 2, named - i - 2)))), "");
+                    next = label + 1;
                 }
                 else if (!dollar && Opens(text, i))
                 {
@@ -1849,6 +2238,23 @@ namespace Editor.Core.Formats
             return -1;
         }
 
+        // The ] that ends a picture's alt text from the [ at i, when its label follows: [img- and only a-z 0-9 - up
+        // to a ]. -1 for none.
+        private static int Named(string text, int i)
+        {
+            for (var j = i + 1; j < text.Length; j += Width(text, j))
+            {
+                if (text[j] == '[') return -1;
+                if (text[j] != ']') continue;
+                if (!Ordinal.At(text, "[" + LabelOpen, j + 1)) return -1;
+                var k = j + 2 + LabelOpen.Length;
+                while (k < text.Length && (Digits.IndexOf(text[k]) >= 0 || text[k] == '-' || (text[k] >= 'a' && text[k] <= 'z'))) k++;
+                return k < text.Length && text[k] == ']' && k > j + 2 + LabelOpen.Length ? j : -1;
+            }
+
+            return -1;
+        }
+
         // The ) that ends the address whose ( is at from, with ( and ) inside it in pairs. -1 for none.
         private static int End(string text, int from)
         {
@@ -1961,11 +2367,14 @@ namespace Editor.Core.Formats
                     at = Math.Min(at + spaces + marker + 1, line.Length);
                 }
 
-                // A numbered item's style comment ends its line (Style): it gives the style.
+                // An item's style comment ends its line (Style): it gives the style, numbered for a numbered item and a
+                // bullet style for a bullet.
                 var end = line.Length;
                 var open = Ordinal.IndexOf(line, ListOpen, at);
                 var style = open >= at && open + ListOpen.Length <= line.Length - 4 && Ordinal.IndexOf(line, " -->", open) == line.Length - 4 ? line.Substring(open + ListOpen.Length, line.Length - 4 - open - ListOpen.Length) : null;
-                if (SpecTable.Ordered(shape.Get(SpecTable.List)) && SpecTable.Ordered(style) && (open == at || line[open - 1] == ' '))
+                var marked = shape.Get(SpecTable.List);
+                var fits = SpecTable.Ordered(marked) ? SpecTable.Ordered(style) : marked == "bullet" && SpecTable.IsBullet(style);
+                if (fits && (open == at || line[open - 1] == ' '))
                 {
                     shape = shape.With(SpecTable.List, style);
                     end = open == at ? at : open - 1;
@@ -1976,6 +2385,17 @@ namespace Editor.Core.Formats
                 {
                     shape = shape.With(SpecTable.Heading, hashes.ToString());
                     at = Math.Min(at + hashes + 1, line.Length);
+
+                    // A Title or Subtitle heading's style comment ends what is left (Style): on a # heading a title,
+                    // on a ## one a subtitle.
+                    var named = hashes == 1 ? SpecTable.Title : hashes == 2 ? SpecTable.Subtitle : null;
+                    var comment = named == null ? null : StyleOpen + named + " -->";
+                    if (comment != null && end - at >= comment.Length && line.Substring(end - comment.Length, comment.Length) == comment
+                        && (end - comment.Length == at || line[end - comment.Length - 1] == ' '))
+                    {
+                        shape = shape.With(SpecTable.Heading, named);
+                        end = end - comment.Length == at ? at : end - comment.Length - 1;
+                    }
                 }
 
                 this.Shape = shape;

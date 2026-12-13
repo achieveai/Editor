@@ -5,6 +5,7 @@ namespace Editor.Demo
     using System.Runtime.CompilerServices;
     using System.Web.Html;
     using Editor.Control;
+    using Editor.Control.Dom;
     using Editor.Control.View;
     using Editor.Core.Formats;
     using Editor.Core.Model;
@@ -251,7 +252,7 @@ namespace Editor.Demo
             for (var i = 0; i < Seats.Length; i++)
             {
                 this.sessions[i] = new Session(Seats[i], "user-" + Seats[i], this.authority.Doc.Clone(), this.authority.Version, specs);
-                this.sessions[i].Html = new Editor.Core.Formats.Html(Editor.Control.Dom.DomMarkup.Parse, specs);
+                this.sessions[i].Html = new Editor.Core.Formats.Html(Editor.Control.Dom.DomMarkup.Parse, specs) { Presentation = Editor.Control.View.EquationMath.Presentation };
                 this.links[i] = this.wire.Join(this.sessions[i]);
                 this.editors[i] = EditorControl.Mount(this.panels[i].Surface, this.sessions[i], this.renderers);
                 this.editors[i].Watch(this.panels[i].ShowPatch);
@@ -389,8 +390,10 @@ namespace Editor.Demo
             });
         }
 
-        [Script(@"@:window.requestIdleCallback(action, { timeout: 100 });")]
-        private static extern void WhenIdle(Action action);
+        private static void WhenIdle(Action action)
+        {
+            DomLibraries.RequestIdleCallback(action, new DomIdleOptions { Timeout = 100 });
+        }
 
         private void Refresh()
         {

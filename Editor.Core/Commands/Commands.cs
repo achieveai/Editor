@@ -2,6 +2,7 @@ namespace Editor.Core.Commands
 {
     using System;
     using System.Collections.Generic;
+    using Editor.Core.Formats;
     using Editor.Core.Model;
     using Editor.Core.Ops;
     using Editor.Core.Specs;
@@ -26,6 +27,8 @@ namespace Editor.Core.Commands
             var start = starts[ParaText.IndexAt(starts, sel.From)];
             var head = ParaText.Head(flow, start, specs);
             var shape = head < 0 ? Props.Empty : flow.Items[head].Props;
+            var line = Line(flow, start, sel, shape, specs, ids);
+            if (line != null) return line;
             var above = ParaText.ToVisible(flow, start, sel.From, specs) == 0 && ParaText.Text(flow, start, specs).Length > 0;
             var item = Item.OfBreak(specs.Continued(shape, true));
             if (start >= 0) return Replace(sel, above ? start : sel.From, new[] { item }, specs, ids);
@@ -43,9 +46,6 @@ namespace Editor.Core.Commands
         }
 
         public const string LockedSelection = "Locked block in the selection";
-
-        /// <summary>The note of an object refused outside the body: a table cell holds paragraphs of text only.</summary>
-        public const string BodyOnly = "A table cell holds text only: put tables, pictures and other objects in the body";
 
         /// <summary>
         /// Typed text over the selection. It takes the pending marks, or else the look of the
@@ -79,7 +79,28 @@ namespace Editor.Core.Commands
             };
         }
 
-        // True when the paragraph from start holds only a table, an image, a SMILES or a locked object.
+        // Word's typed line: Enter at the end of a plain paragraph whose text is just "---", "***" or "___" makes it a
+        // horizontal line. One edit, one undo step: the characters are hidden, the line goes after them, then a break,
+        // and the caret goes to the new paragraph under the line. Null for any other Enter.
+        private static Edit Line(Flow flow, int start, Sel sel, Props shape, SpecTable specs, Ids ids)
+        {
+            var text = ParaText.Text(flow, start, specs);
+            if (sel.From != sel.To || (text != "---" && text != "***" && text != "___") || ParaText.ToVisible(flow, start, sel.From, specs) != 3) return null;
+            if (shape.Get(SpecTable.List) != null || shape.Get(SpecTable.Heading) != null || shape.Get(SpecTable.Quote) != null) return null;
+            var ops = new List<Op>();
+            for (var i = start + 1; i < sel.From; i++)
+            {
+                if (specs.IsHidden(flow.Items[i].Props)) continue;
+                var run = i;
+                while (i < sel.From && !specs.IsHidden(flow.Items[i].Props)) i++;
+                ops.Add(new SetOp(sel.Path, run, i, specs.HideKey(ids.Next()), SpecTable.On));
+            }
+
+            ops.Add(new InsertOp(sel.Path, sel.From, new[] { Item.OfObject(ids.Next(), Markdown.Rule, Props.Empty), Item.OfBreak(specs.Paragraph(shape)) }));
+            return new Edit(ops, Sel.Caret(sel.Path, sel.From + 2), null);
+        }
+
+        // True when the paragraph from start holds only a table, an image, a SMILES, a horizontal line or a locked object.
         private static bool IsBlock(Flow flow, int start, SpecTable specs)
         {
             if (ParaText.Text(flow, start, specs) != ParaText.Island) return false;
@@ -87,7 +108,7 @@ namespace Editor.Core.Commands
             for (var i = start < 0 ? 0 : start + 1; i < end; i++)
             {
                 var item = flow.Items[i];
-                if (item.Kind == ItemKind.Object && !specs.IsHidden(item.Props)) return item.Type == TableGrid.Type || item.Type == "image" || item.Type == "smiles" || item.Props.Get(SpecTable.Locked) != null;
+                if (item.Kind == ItemKind.Object && !specs.IsHidden(item.Props)) return item.Type == TableGrid.Type || item.Type == "image" || item.Type == "smiles" || item.Type == Markdown.Rule || item.Props.Get(SpecTable.Locked) != null;
             }
 
             return false;
@@ -98,8 +119,9 @@ namespace Editor.Core.Commands
         /// first block joins the caret's paragraph and the caret's tail joins the last. On a line
         /// with no visible characters the first block's shape is Set too, in the same edit, one Set
         /// per paragraph row that differs; a first block with no shape leaves the line's.
-        /// Each object comes in as a new one, with its source; a table with its cells (Reconcile.Take).
-        /// Objects go in the body only (<see cref="BodyOnly"/>). Nothing to paste changes nothing.
+        /// Each object comes in as a new one, with its source; a table with its cells (Reconcile.Take),
+        /// in the body or in a cell alike. Nothing to paste changes nothing; a table that would go deeper than
+        /// <see cref="TableGrid.Deepest"/> changes nothing either, with the note <see cref="TooDeep"/>.
         /// </summary>
         public static Command Paste(List<Item> items)
         {
@@ -111,17 +133,20 @@ namespace Editor.Core.Commands
                 if (HoldsLocked(flow, sel, specs) || Borders(flow.Items, sel.From, sel.To, specs)) return new Edit(new List<Op>(), sel, marks, LockedSelection);
                 var owned = new List<Op>();
                 var kept = new List<Item>();
-                for (var i = 1; i < items.Count; i++) if (items[i].Kind != ItemKind.Object || sel.Path == Doc.Body) kept.Add(items[i].Kind == ItemKind.Object ? Reconcile.Take(sel.Path, items[i], ids, owned) : items[i]);
-                if (kept.Count == 0) return new Edit(new List<Op>(), sel, marks, items.Count > 1 ? BodyOnly : null);
+                for (var i = 1; i < items.Count; i++) kept.Add(items[i].Kind == ItemKind.Object ? Reconcile.Take(sel.Path, items[i], ids, owned) : items[i]);
+                if (kept.Count == 0) return new Edit(new List<Op>(), sel, marks);
+                var deep = TableGrid.TooDeep(sel.Path, kept.ToArray());
+                for (var i = 0; i < owned.Count; i++) deep = deep || (owned[i] is InsertOp && TableGrid.TooDeep(owned[i].Path, ((InsertOp)owned[i]).Items));
+                if (deep) return new Edit(new List<Op>(), sel, marks, TooDeep);
 
-                // A table stands alone in its paragraph: one that would start or end the
+                // A table or a horizontal line stands alone in its paragraph: one that would start or end the
                 // pasted run beside the caret paragraph's text gets a paragraph of its own.
                 var starts = ParaText.Starts(flow, specs);
                 var start = starts[ParaText.IndexAt(starts, sel.From)];
                 var at = ParaText.ToVisible(flow, start, sel.From, specs);
                 var length = ParaText.Text(flow, start, specs).Length;
-                if (kept[0].Type == TableGrid.Type && at > 0) kept.Insert(0, Item.OfBreak(Props.Empty));
-                if (kept[kept.Count - 1].Type == TableGrid.Type && ParaText.ToVisible(flow, start, sel.To, specs) < length) kept.Add(Item.OfBreak(Props.Empty));
+                if ((kept[0].Type == TableGrid.Type || kept[0].Type == Markdown.Rule) && at > 0) kept.Insert(0, Item.OfBreak(Props.Empty));
+                if ((kept[kept.Count - 1].Type == TableGrid.Type || kept[kept.Count - 1].Type == Markdown.Rule) && ParaText.ToVisible(flow, start, sel.To, specs) < length) kept.Add(Item.OfBreak(Props.Empty));
                 var pasted = kept.ToArray();
                 var shape = specs.Paragraph(items[0].Props);
                 var edit = Replace(sel, sel.From, pasted, specs, ids);
@@ -179,10 +204,36 @@ namespace Editor.Core.Commands
             };
         }
 
-        /// <summary>Backspace: hides the selection, or with a caret the item ahead of it. At a paragraph's start that is its break, so two paragraphs join.</summary>
+        /// <summary>
+        /// Backspace: hides the selection, or with a caret the item ahead of it. At a paragraph's start that is its break, so
+        /// two paragraphs join. As in Word, a caret at the start of a list item's text first takes its list off (its level
+        /// stays), and at the start of a plain paragraph past level 1 moves it a level out.
+        /// </summary>
         public static Edit Backspace(Doc doc, Sel sel, Props marks, SpecTable specs, Ids ids)
         {
-            return Hide(doc, sel, -1, specs, ids);
+            return Lift(doc, sel, marks, specs, ids) ?? Hide(doc, sel, -1, specs, ids);
+        }
+
+        // Backspace's Word step at the start of a paragraph's text, or null when there is none.
+        private static Edit Lift(Doc doc, Sel sel, Props marks, SpecTable specs, Ids ids)
+        {
+            if (sel.From != sel.To) return null;
+            var flow = doc.Open(sel.Path);
+            var starts = ParaText.Starts(flow, specs);
+            var start = starts[ParaText.IndexAt(starts, sel.From)];
+            for (var i = start + 1; i < sel.From; i++)
+            {
+                if (!specs.IsHidden(flow.Items[i].Props)) return null;
+            }
+
+            if (Shape(flow, start, specs, SpecTable.List) == null)
+            {
+                return SpecTable.LevelOf(Shape(flow, start, specs, SpecTable.Level)) > 1 ? Indent(-1)(doc, sel, marks, specs, ids) : null;
+            }
+
+            var ops = new List<Op>();
+            ops.Add(new SetOp(flow.Path, Math.Max(start, 0), ParaText.End(flow, start, specs), SpecTable.List, null));
+            return new Edit(ops, sel, marks);
         }
 
         /// <summary>Delete: hides the selection, or with a caret the item after it.</summary>
@@ -318,9 +369,30 @@ namespace Editor.Core.Commands
         }
 
         /// <summary>
+        /// The styles gallery: a paragraph style on the paragraphs the selection touches, set as Word sets one (never
+        /// taken off by a second press): <paramref name="heading"/> (null for none), and the quote on (<paramref name="quote"/>
+        /// 1), off (-1) or as each paragraph has it (0). One edit, so one undo step.
+        /// </summary>
+        public static Command ParagraphStyle(string heading, int quote)
+        {
+            return (doc, sel, marks, specs, ids) =>
+            {
+                var flow = doc.Open(sel.Path);
+                var starts = ParaText.Starts(flow, specs);
+                var from = Math.Max(starts[ParaText.IndexAt(starts, sel.From)], 0);
+                var to = ParaText.End(flow, starts[ParaText.IndexAt(starts, sel.To)], specs);
+                var ops = new List<Op>();
+                ops.Add(new SetOp(flow.Path, from, to, SpecTable.Heading, heading));
+                if (quote != 0) ops.Add(new SetOp(flow.Path, from, to, SpecTable.Quote, quote > 0 ? SpecTable.On : null));
+                return new Edit(ops, sel, marks);
+            };
+        }
+
+        /// <summary>
         /// The input rule a space just typed at the caret makes, or null for none. When the
-        /// paragraph's text before the caret is just "- " or "* " it is a bullet, "1. " or "1) " a number,
-        /// one to six "#" and a space a heading, "> " a quote. One edit: the prefix is hidden and
+        /// paragraph's text before the caret is just "- " or "* " it is a bullet; a list's first marker ("1. ", "a) ",
+        /// "I. ", <see cref="Marker"/>) a numbered list, and a later one ("2. ", "b) ") one that goes on from the paragraph
+        /// above when that is the same list; one to six "#" and a space a heading, "> " a quote. One edit: the prefix is hidden and
         /// the paragraph's shape Set, as <see cref="Block"/> sets it, so it is its own undo step.
         /// </summary>
         public static Command InputRule(Doc doc, Sel sel, SpecTable specs)
@@ -365,10 +437,51 @@ namespace Editor.Core.Commands
 
             var level = typed.Length >= 2 && typed.Length <= 7 && "###### ".Substring(7 - typed.Length) == typed ? typed.Length - 1 : 0;
             if (typed == "- " || typed == "* ") return new[] { SpecTable.List, "bullet" };
-            if (typed == "1. ") return new[] { SpecTable.List, "number" };
-            if (typed == "1) ") return new[] { SpecTable.List, "1)" };
             if (typed == "> ") return new[] { SpecTable.Quote, SpecTable.On };
-            return level > 0 ? new[] { SpecTable.Heading, level.ToString() } : null;
+            if (level > 0) return new[] { SpecTable.Heading, level.ToString() };
+            var p = ParaText.IndexAt(starts, sel.From);
+            var list = Marker(typed, p > 0 ? Shape(flow, starts[p - 1], specs, SpecTable.List) : null);
+            return list == null ? null : new[] { SpecTable.List, list };
+        }
+
+        // The list a typed marker makes: a number, one letter, or a roman numeral, then "." or ")" and a space. Its first
+        // value (1 a A i I) starts that list; a later one ("2. ", "c) ", "iv. ") only goes on from the list above, when
+        // that is the same counter and suffix. "i" alone starts a roman list, as in Word; "v. " after a roman one goes on
+        // with it, else it is a letter.
+        private static string Marker(string typed, string above)
+        {
+            if (typed.Length < 3 || typed.Substring(typed.Length - 1) != " ") return null;
+            var suffix = typed.Substring(typed.Length - 2, 1);
+            if (suffix != "." && suffix != ")") return null;
+            var mark = typed.Substring(0, typed.Length - 2);
+            var counters = new List<string>();
+            if (Every(mark, "0123456789")) counters.Add("1");
+            if (Every(mark, "ivxlcdm")) counters.Add("i");
+            if (Every(mark, "IVXLCDM")) counters.Add("I");
+            if (mark.Length == 1 && Every(mark, "abcdefghijklmnopqrstuvwxyz")) counters.Add("a");
+            if (mark.Length == 1 && Every(mark, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")) counters.Add("A");
+            foreach (var counter in counters)
+            {
+                if (mark == counter) return SpecTable.ListOf(counter, suffix);
+            }
+
+            foreach (var counter in counters)
+            {
+                if (above != null && above == SpecTable.ListOf(counter, suffix)) return above;
+            }
+
+            return null;
+        }
+
+        private static bool Every(string text, string chars)
+        {
+            if (text.Length == 0) return false;
+            for (var i = 0; i < text.Length; i++)
+            {
+                if (chars.IndexOf(text.Substring(i, 1)) < 0) return false;
+            }
+
+            return true;
         }
 
         public const string FirstLevel = "Already at the first level";
@@ -378,7 +491,9 @@ namespace Editor.Core.Commands
         /// 1 to <see cref="SpecTable.Levels"/>; level 1 is no property. A level is written, not a step, so two seats that indent
         /// at once give one level. One Set per run of neighbouring paragraphs that get the same
         /// level, over their whole spans. A paragraph whose level does not change is left alone.
-        /// An outdent that changes none of them has the note <see cref="FirstLevel"/>.
+        /// An outdent that changes none of them has the note <see cref="FirstLevel"/>. A list item that moves also takes its
+        /// new level's numbering, as in Word: that of the item before it at that level in the same list, else, when it has
+        /// its old level's default (<see cref="LevelList"/>), the new level's default.
         /// </summary>
         public static Command Indent(int delta)
         {
@@ -386,23 +501,97 @@ namespace Editor.Core.Commands
             {
                 var flow = doc.Open(sel.Path);
                 var starts = ParaText.Starts(flow, specs);
+                var first = ParaText.IndexAt(starts, sel.From);
                 var last = ParaText.IndexAt(starts, sel.To);
                 var ops = new List<Op>();
-                for (var p = ParaText.IndexAt(starts, sel.From); p <= last; p++)
+                var lists = new List<Op>();
+                for (var p = first; p <= last; p++)
                 {
                     var now = Shape(flow, starts[p], specs, SpecTable.Level);
-                    var value = SpecTable.LevelValue(Math.Max(1, Math.Min(SpecTable.Levels, SpecTable.LevelOf(now) + delta)));
+                    var level = Math.Max(1, Math.Min(SpecTable.Levels, SpecTable.LevelOf(now) + delta));
+                    var value = SpecTable.LevelValue(level);
                     if (value == now) continue;
 
-                    var from = Math.Max(starts[p], 0);
-                    var to = ParaText.End(flow, starts[p], specs);
-                    var before = ops.Count > 0 ? (SetOp)ops[ops.Count - 1] : null;
-                    if (before != null && before.To == from && before.Value == value) ops[ops.Count - 1] = new SetOp(flow.Path, before.From, to, SpecTable.Level, value);
-                    else ops.Add(new SetOp(flow.Path, from, to, SpecTable.Level, value));
+                    Grow(ops, flow, starts[p], SpecTable.Level, value, specs);
+                    var list = Shape(flow, starts[p], specs, SpecTable.List);
+                    if (list == null) continue;
+                    var sibling = Sibling(flow, starts, first - 1, level, specs);
+                    var next = sibling ?? (list == LevelList(SpecTable.LevelOf(now)) ? LevelList(level) : list);
+                    if (next != list) Grow(lists, flow, starts[p], SpecTable.List, next, specs);
                 }
 
-                return new Edit(ops, sel, marks, ops.Count == 0 && delta < 0 ? FirstLevel : null);
+                var note = ops.Count == 0 && delta < 0 ? FirstLevel : null;
+                ops.AddRange(lists);
+                return new Edit(ops, sel, marks, note);
             };
+        }
+
+        /// <summary>A numbered list's default numbering at a level, as Word cycles it: 1. a. i., then again.</summary>
+        public static string LevelList(int level)
+        {
+            var row = (level - 1) % 3;
+            return row == 0 ? "number" : row == 1 ? "a." : "i.";
+        }
+
+        /// <summary>
+        /// The list menu: <paramref name="value"/> on the paragraphs the selection touches. When they are all list items of
+        /// one level, it also goes on that level's other items in the same list (the list items around them), as Word sets
+        /// a list level's numbering; deeper and shallower items keep theirs. No list takes only the selection's paragraphs
+        /// off.
+        /// </summary>
+        public static Command ListStyle(string value)
+        {
+            return (doc, sel, marks, specs, ids) =>
+            {
+                var flow = doc.Open(sel.Path);
+                var starts = ParaText.Starts(flow, specs);
+                var first = ParaText.IndexAt(starts, sel.From);
+                var last = ParaText.IndexAt(starts, sel.To);
+                var level = Shape(flow, starts[first], specs, SpecTable.Level);
+                var whole = value != null;
+                for (var p = first; p <= last; p++)
+                {
+                    whole = whole && Shape(flow, starts[p], specs, SpecTable.List) != null && Shape(flow, starts[p], specs, SpecTable.Level) == level;
+                }
+
+                while (whole && first > 0 && Shape(flow, starts[first - 1], specs, SpecTable.List) != null) first--;
+                while (whole && last < starts.Count - 1 && Shape(flow, starts[last + 1], specs, SpecTable.List) != null) last++;
+                var ops = new List<Op>();
+                for (var p = first; p <= last; p++)
+                {
+                    if (whole && Shape(flow, starts[p], specs, SpecTable.Level) != level) continue;
+                    if (Shape(flow, starts[p], specs, SpecTable.List) != value) Grow(ops, flow, starts[p], SpecTable.List, value, specs);
+                }
+
+                return new Edit(ops, sel, marks);
+            };
+        }
+
+        // The list of the nearest list item at level before paragraph p in the same list: walking back over list items, up
+        // to one at a lower level (its parent). Null for none.
+        private static string Sibling(Flow flow, List<int> starts, int p, int level, SpecTable specs)
+        {
+            for (; p >= 0; p--)
+            {
+                var list = Shape(flow, starts[p], specs, SpecTable.List);
+                if (list == null) return null;
+                var at = SpecTable.LevelOf(Shape(flow, starts[p], specs, SpecTable.Level));
+                if (at == level) return list;
+                if (at < level) return null;
+            }
+
+            return null;
+        }
+
+        // A Set of key to value over the paragraph at start, joined to the last one of ops when that ends where it begins
+        // with the same key and value.
+        private static void Grow(List<Op> ops, Flow flow, int start, string key, string value, SpecTable specs)
+        {
+            var from = Math.Max(start, 0);
+            var to = ParaText.End(flow, start, specs);
+            var before = ops.Count > 0 ? (SetOp)ops[ops.Count - 1] : null;
+            if (before != null && before.To == from && before.Key == key && before.Value == value) ops[ops.Count - 1] = new SetOp(flow.Path, before.From, to, key, value);
+            else ops.Add(new SetOp(flow.Path, from, to, key, value));
         }
 
         /// <summary>
@@ -442,6 +631,9 @@ namespace Editor.Core.Commands
         public const string ImageSource = "image source not allowed";
         public const string ImageWidth = "image width not allowed";
 
+        /// <summary>The note when a table would go deeper than <see cref="TableGrid.Deepest"/>.</summary>
+        public const string TooDeep = "Tables nest at most 5 deep";
+
         /// <summary>
         /// An object of <paramref name="type"/> with <paramref name="props"/> at the selection; a
         /// selected range is hidden and the caret goes after the object. Unless
@@ -450,13 +642,14 @@ namespace Editor.Core.Commands
         /// own: a break before it when text is ahead of it in its paragraph, and after it when
         /// text follows. A src that is not <see cref="SpecTable.SafeImage"/>, or a width that is not
         /// <see cref="SpecTable.SafeWidth"/>, changes nothing, and the note is
-        /// <see cref="ImageSource"/> or <see cref="ImageWidth"/>, as <see cref="Prop"/> refuses them later.
+        /// <see cref="ImageSource"/> or <see cref="ImageWidth"/>, as <see cref="Prop"/> refuses them later. A table
+        /// deeper than <see cref="TableGrid.Deepest"/> changes nothing, and the note is <see cref="TooDeep"/>.
         /// </summary>
         public static Command Object(string type, string text, Props props = null, bool alone = false)
         {
             return (doc, sel, marks, specs, ids) =>
             {
-                if (sel.Path != Doc.Body) return new Edit(new List<Op>(), sel, marks, BodyOnly);
+                if (type == TableGrid.Type && TableGrid.Depth(sel.Path) >= TableGrid.Deepest) return new Edit(new List<Op>(), sel, marks, TooDeep);
                 if (props != null && props.Get("src") != null && !SpecTable.SafeImage(props.Get("src"))) return new Edit(new List<Op>(), sel, marks, ImageSource);
                 if (props != null && props.Get("width") != null && !SpecTable.SafeWidth(props.Get("width"))) return new Edit(new List<Op>(), sel, marks, ImageWidth);
                 var flow = doc.Open(sel.Path);
@@ -474,6 +667,55 @@ namespace Editor.Core.Commands
                 var edit = Replace(sel, sel.From, before && after ? new[] { Item.OfBreak(shape), obj, Item.OfBreak(shape) } : before ? new[] { Item.OfBreak(shape), obj } : after ? new[] { obj, Item.OfBreak(shape) } : new[] { obj }, specs, ids);
                 if (text != null) edit.Ops.Insert(1, new InsertOp(sel.Path + "/" + id, 1, Item.Chars(ParaText.Plain(ParaText.Clean(text)), Props.Empty)));
                 return new Edit(edit.Ops, Sel.Caret(sel.Path, sel.From + (before ? 2 : 1)), null);
+            };
+        }
+
+        /// <summary>
+        /// Word's Insert › Equation and Alt+=: an equation of <paramref name="text"/> (LaTeX; "" makes one with no
+        /// source yet) at the selection. On a caret in a paragraph with no text it is a Display equation
+        /// (<see cref="SpecTable.Display"/>), else inline. Its own flow comes with its first text.
+        /// </summary>
+        public static Command Equation(string text)
+        {
+            var inline = Object(Markdown.Equation, text.Length == 0 ? null : text);
+            var display = Object(Markdown.Equation, text.Length == 0 ? null : text, Props.Empty.With(SpecTable.Display, SpecTable.On));
+            return (doc, sel, marks, specs, ids) =>
+            {
+                var flow = doc.Open(sel.Path);
+                var starts = ParaText.Starts(flow, specs);
+                var empty = sel.From == sel.To && ParaText.Text(flow, starts[ParaText.IndexAt(starts, sel.From)], specs).Length == 0;
+                return (empty ? display : inline)(doc, sel, marks, specs, ids);
+            };
+        }
+
+        /// <summary>
+        /// Word's Change to Display / Change to Inline on the equation <paramref name="id"/> of the flow at
+        /// <paramref name="path"/>: one Set of <see cref="SpecTable.Display"/>. To Display, an equation beside text gets a
+        /// paragraph of its own, a break before it and after it as text is there, in the same edit; to Inline, it stays
+        /// where it is. The caret goes after the equation. An equation hidden, gone or already so changes nothing.
+        /// </summary>
+        public static Command Display(string path, string id, bool on)
+        {
+            return (doc, sel, marks, specs, ids) =>
+            {
+                var flow = doc.Open(path);
+                var at = -1;
+                for (var i = 0; i < flow.Items.Count; i++) if (flow.Items[i].Kind == ItemKind.Object && flow.Items[i].Id == id && !specs.IsHidden(flow.Items[i].Props)) at = i;
+                var ops = new List<Op>();
+                if (at < 0 || (flow.Items[at].Props.Get(SpecTable.Display) != null) == on) return new Edit(ops, sel, marks);
+                ops.Add(new SetOp(path, at, at + 1, SpecTable.Display, on ? SpecTable.On : null));
+                if (!on) return new Edit(ops, sel, marks);
+
+                // The later break first, so the earlier index still holds.
+                var starts = ParaText.Starts(flow, specs);
+                var start = starts[ParaText.IndexAt(starts, at)];
+                var head = ParaText.Head(flow, start, specs);
+                var shape = specs.Continued(head < 0 ? Props.Empty : flow.Items[head].Props, true);
+                var before = ParaText.ToVisible(flow, start, at, specs) > 0;
+                var after = ParaText.ToVisible(flow, start, at + 1, specs) < ParaText.Text(flow, start, specs).Length;
+                if (after) ops.Add(new InsertOp(path, at + 1, new[] { Item.OfBreak(shape) }));
+                if (before) ops.Add(new InsertOp(path, at, new[] { Item.OfBreak(shape) }));
+                return new Edit(ops, Sel.Caret(path, at + (before ? 2 : 1)), null);
             };
         }
 
@@ -814,10 +1056,10 @@ namespace Editor.Core.Commands
             return item.Kind == ItemKind.Object && item.Props.Get(SpecTable.Locked) != null && !specs.IsHidden(item.Props);
         }
 
-        // An object that shows and is written only alone in its paragraph: a locked block, a table, a SMILES.
+        // An object that shows and is written only alone in its paragraph: a locked block, a table, a SMILES, a horizontal line.
         private static bool Alone(Item item, SpecTable specs)
         {
-            return Locked(item, specs) || (item.Kind == ItemKind.Object && !specs.IsHidden(item.Props) && (item.Type == TableGrid.Type || item.Type == "smiles"));
+            return Locked(item, specs) || (item.Kind == ItemKind.Object && !specs.IsHidden(item.Props) && (item.Type == TableGrid.Type || item.Type == "smiles" || item.Type == Markdown.Rule));
         }
 
         // The first item that shows after at; items.Count for none.

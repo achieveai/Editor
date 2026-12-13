@@ -13,7 +13,7 @@ namespace Editor.Core.Formats
     /// &lt;b&gt;, a colour &lt;span&gt; and &lt;del&gt; for struck text. Hidden items are not
     /// written. Objects, given the document (slice 5 step 4): an equation is a math with its TeX
     /// annotation, an image an img with a safe src, a note a span data-note, a SMILES alone in a
-    /// plain paragraph a figure data-smiles line. The writer writes only what the reader keeps;
+    /// plain paragraph a figure data-smiles line, a horizontal line alone in one an hr line. The writer writes only what the reader keeps;
     /// the rest is a loss line.
     /// The reader reads text as a browser shows it, so what the writer wrote reads back as
     /// the same items, and so does HTML that looks the same.
@@ -72,12 +72,18 @@ namespace Editor.Core.Formats
 
         public string Name { get { return Format; } }
 
+        /// <summary>
+        /// The host's presentation MathML for an equation's LaTeX (the &lt;mrow&gt; KaTeX draws), or null. With one, a copy
+        /// writes it beside the TeX annotation, so Word and other editors paste a real equation; Core draws no math.
+        /// </summary>
+        public Func<string, string> Presentation { get; set; }
+
         /// <summary>True for a property HTML writes: every slice-3 look and the marks.</summary>
         public bool Shows(string key)
         {
             return key == SpecTable.Bold || Ordinal.IndexOf(MarkTags, " " + key + "=", 0) >= 0 || key == SpecTable.Color || key == SpecTable.Link || key == SpecTable.Heading
                 || key == SpecTable.List || key == SpecTable.Level || key == SpecTable.Quote || key == SpecTable.Align
-                || key == "src" || key == "alt" || key == "width";
+                || key == "src" || key == "alt" || key == "width" || key == SpecTable.Display;
         }
 
         /// <summary>
@@ -119,7 +125,7 @@ namespace Editor.Core.Formats
                 var head = ParaText.Head(flow, starts[b], specs);
                 var shape = head < 0 ? Props.Empty : flow.Items[head].Props;
                 var list = shape.Get(SpecTable.List);
-                var tag = list == "bullet" ? "<ul>" : SpecTable.Ordered(list) ? Ordered(list) : null;
+                var tag = SpecTable.IsBullet(list) ? Bulleted(list) : SpecTable.Ordered(list) ? Ordered(list) : null;
                 var level = SpecTable.LevelOf(shape.Get(SpecTable.Level));
                 var quote = shape.Get(SpecTable.Quote) != null;
 
@@ -134,13 +140,14 @@ namespace Editor.Core.Formats
                 for (; lists.Count < depth; lists.Add(tag)) lines.Add(tag);
 
                 var digit = shape.Get(SpecTable.Heading);
-                var heading = digit != null && digit.Length == 1 && "123456".IndexOf(digit[0]) >= 0 ? "h" + digit : null;
+                var heading = digit == SpecTable.Title ? "h1" : digit != null && digit.Length == 1 && "123456".IndexOf(digit[0]) >= 0 ? "h" + digit : null;
+                var named = digit == SpecTable.Title || digit == SpecTable.Subtitle ? " class=\"" + digit + "\"" : "";
                 var align = shape.Get(SpecTable.Align);
                 var style = (tag == null && level > 1 ? ";margin-left:" + ((level - 1) * 2) + "em" : "")
                     + (align == "center" || align == "right" ? ";text-align:" + align : "");
                 var outer = tag != null ? "li" : heading ?? "p";
-                var inner = tag != null && heading != null ? "<" + heading + ">" : "";
-                var attrs = style.Length == 0 ? "" : " style=\"" + style.Substring(1) + "\"";
+                var inner = tag != null && heading != null ? "<" + heading + named + ">" : "";
+                var attrs = (inner.Length > 0 ? "" : named) + (style.Length == 0 ? "" : " style=\"" + style.Substring(1) + "\"");
 
                 // A SMILES alone in a plain paragraph is that paragraph: a figure inside a p would end it.
                 var only = ParaText.Text(flow, starts[b], specs).Length == 1 ? ParaText.ToModel(flow, starts[b], 1, specs) - 1 : -1;
@@ -151,6 +158,15 @@ namespace Editor.Core.Formats
                 var del = lone != null && specs.IsStruck(lone.Props);
                 if (lone != null) lines.Add((del ? "<del>" : "") + "<figure" + attrs + " data-smiles=\"" + source + "\"><figcaption>" + source + "</figcaption></figure>" + (del ? "</del>" : ""));
                 if (lone != null) continue;
+
+                // A horizontal line alone in a plain paragraph is that paragraph, as an hr.
+                if (outer == "p" && only >= 0 && flow.Items[only].Type == Markdown.Rule)
+                {
+                    map.Add(only);
+                    objects.Add(Item.OfObject(flow.Items[only].Id, Markdown.Rule, flow.Items[only].Props, ""));
+                    lines.Add("<hr>");
+                    continue;
+                }
 
                 var table = doc != null && outer == "p" && only >= 0 && flow.Items[only].Type == TableGrid.Type && !specs.IsHidden(flow.Items[only].Props) ? flow.Items[only] : null;
                 var element = table == null ? null : this.Table(doc, flow.Path + "/" + table.Id, specs);
@@ -163,7 +179,7 @@ namespace Editor.Core.Formats
                 }
 
                 lines.Add("<" + outer + attrs + ">" + inner
-                    + Runs(flow, starts[b], specs, colors, map, losses, doc, objects) + (inner.Length == 0 ? "" : Close(inner)) + "</" + outer + ">");
+                    + Runs(flow, starts[b], specs, colors, map, losses, doc, objects, this.Presentation) + (inner.Length == 0 ? "" : Close(inner)) + "</" + outer + ">");
             }
 
             for (var t = lists.Count - 1; t >= 0; t--) lines.Add(Close(lists[t]));
@@ -187,7 +203,7 @@ namespace Editor.Core.Formats
         /// </summary>
         public Parsed Read(string text)
         {
-            var reader = new Reader(this.colors);
+            var reader = new Reader(this.colors, this.parse);
             reader.Walk(this.parse(text), Props.Empty, Props.Empty);
             reader.End();
             if (reader.Items.Count == 0) reader.Items.Add(Item.OfBreak(Props.Empty));
@@ -241,15 +257,16 @@ namespace Editor.Core.Formats
         // The paragraph's characters as HTML, in a, b, span and del, outermost first, each opened
         // and closed where it changes. Adds the written items to the map. With a document, its
         // objects too, each only in a del when struck; one left out is a loss line.
-        private static string Runs(Flow flow, int start, SpecTable specs, PropSpec colors, List<int> map, List<string> losses, Doc doc, List<Item> objects)
+        private static string Runs(Flow flow, int start, SpecTable specs, PropSpec colors, List<int> map, List<string> losses, Doc doc, List<Item> objects, Func<string, string> presentation)
         {
             var shown = new List<int>();
             var forms = new List<string>();
             var end = ParaText.End(flow, start, specs);
+            var alone = ParaText.Text(flow, start, specs).Length == 1;
             for (var i = start + 1; i < end; i++)
             {
                 var item = flow.Items[i];
-                var form = doc != null && ParaText.IsUnit(item, specs) && item.Kind == ItemKind.Object ? Form(item, ParaText.Source(doc, flow.Path, item, specs)) : null;
+                var form = doc != null && ParaText.IsUnit(item, specs) && item.Kind == ItemKind.Object ? Form(item, ParaText.Source(doc, flow.Path, item, specs), presentation, alone) : null;
                 if (doc != null && ParaText.IsUnit(item, specs) && item.Kind == ItemKind.Object && form == null) Lose(losses, item.Type == Markdown.Image ? Markdown.ImageSrc : item.Type);
                 if (form != null) objects.Add(Item.OfObject(item.Id, item.Type, item.Props, ParaText.Source(doc, flow.Path, item, specs)));
                 if (ParaText.IsText(item, specs) || form != null) shown.Add(i);
@@ -302,10 +319,13 @@ namespace Editor.Core.Formats
         }
 
         // An object's HTML, or null when it is left out: an image whose src is not safe, a SMILES
-        // (written only as a paragraph of its own), a type it does not know.
-        private static string Form(Item item, string source)
+        // (written only as a paragraph of its own), a type it does not know. An equation is its TeX annotation, after the
+        // host's presentation MathML when it gives one; a Display one alone in its paragraph is math display="block".
+        private static string Form(Item item, string source, Func<string, string> presentation, bool alone)
         {
-            if (item.Type == Markdown.Equation) return "<math><semantics><annotation encoding=\"application/x-tex\">" + Escaped(source, false) + "</annotation></semantics></math>";
+            var shown = item.Type == Markdown.Equation && presentation != null ? presentation(source) : null;
+            var block = alone && item.Props.Get(SpecTable.Display) != null ? " display=\"block\"" : "";
+            if (item.Type == Markdown.Equation) return "<math" + block + "><semantics>" + (shown ?? "") + "<annotation encoding=\"application/x-tex\">" + Escaped(source, false) + "</annotation></semantics></math>";
             if (item.Type == Markdown.Note) return "<span data-note=\"" + Escaped(source, true) + "\"></span>";
             var src = item.Props.Get("src");
             if (item.Type != Markdown.Image || src == null || !SpecTable.SafeImage(src)) return null;
@@ -362,7 +382,7 @@ namespace Editor.Core.Formats
                 var child = node.Child(c);
                 var annotation = child.Name == "annotation" && child.Attr("encoding") == "application/x-tex";
                 var tex = annotation ? "" : Tex(child);
-                for (var t = 0; annotation && t < child.Count; t++) tex += child.Child(t).Text ?? "";
+                for (var t = 0; annotation && t < child.Count; t++) tex += child.Child(t).Name == "#text" ? child.Child(t).Text : "";
                 if (tex != null) return tex;
             }
 
@@ -382,6 +402,40 @@ namespace Editor.Core.Formats
         {
             var counter = SpecTable.CounterOf(list);
             return "<ol" + (counter == "1" ? "" : " type=\"" + counter + "\"") + (SpecTable.SuffixOf(list) == "." ? "" : " data-list=\"" + list + "\"") + ">";
+        }
+
+        // The Title or Subtitle style a class names: the editor's own (title, subtitle) or Word's (MsoTitle,
+        // MsoSubtitle). Null for any other.
+        private static string Named(string classes)
+        {
+            if (classes == null) return null;
+            var names = classes.Split(' ');
+            for (var i = 0; i < names.Length; i++)
+            {
+                if (names[i] == SpecTable.Title || names[i] == "MsoTitle") return SpecTable.Title;
+                if (names[i] == SpecTable.Subtitle || names[i] == "MsoSubtitle") return SpecTable.Subtitle;
+            }
+
+            return null;
+        }
+
+        // A ul of a bullet style: Word's default plain, any other with its data-list, and a style
+        // list-style-type for the two CSS has (circle, square), so a paste elsewhere keeps them.
+        private static string Bulleted(string list)
+        {
+            if (list == "bullet") return "<ul>";
+            var css = list == "circle" || list == "square" ? " style=\"list-style-type:" + list + "\"" : "";
+            return "<ul" + css + " data-list=\"" + list + "\">";
+        }
+
+        // The bullet style a ul gives: its data-list when the editor draws it, else circle or square
+        // from its style's list-style-type; "bullet" for any other.
+        private static string BulletOf(IMarkupNode node)
+        {
+            var data = node.Attr("data-list");
+            if (SpecTable.IsBullet(data)) return data;
+            var kind = Style(node.Attr("style"), "list-style-type");
+            return kind == "circle" || kind == "square" ? kind : "bullet";
         }
 
         // The list value an ol gives: its data-list when the editor draws it, else its type or its
@@ -406,11 +460,13 @@ namespace Editor.Core.Formats
         {
             var name = node.Name;
             if (name.Length == 2 && name.Substring(0, 1) == "h" && "123456".IndexOf(name[1]) >= 0) block = block.With(SpecTable.Heading, name.Substring(1));
+            var titled = Named(node.Attr("class"));
+            if (titled != null) block = block.With(SpecTable.Heading, titled);
             if (name == "blockquote") block = block.With(SpecTable.Quote, SpecTable.On);
             if (name == "ul" || name == "ol")
             {
                 var depth = block.Get(SpecTable.List) == null ? 1 : SpecTable.LevelOf(block.Get(SpecTable.Level)) + 1;
-                block = block.With(SpecTable.List, name == "ul" ? "bullet" : OrderedOf(node)).With(SpecTable.Level, SpecTable.LevelValue(depth));
+                block = block.With(SpecTable.List, name == "ul" ? BulletOf(node) : OrderedOf(node)).With(SpecTable.Level, SpecTable.LevelValue(depth));
             }
 
             var style = node.Attr("style");
@@ -612,6 +668,7 @@ namespace Editor.Core.Formats
 
             private readonly List<Item> line = new List<Item>();
             private readonly PropSpec colors;
+            private readonly Func<string, IMarkupNode> parse;
 
             // The paragraph rows of the line: those of the block its first character is in.
             private Props shape = Props.Empty;
@@ -630,9 +687,13 @@ namespace Editor.Core.Formats
             // True while the walk is outside every block and nothing after it in the content shows.
             private bool atEnd = true;
 
-            public Reader(PropSpec colors)
+            // How many tables hold the cell this reader reads (TableGrid.Depth): 0 for the content.
+            private int depth;
+
+            public Reader(PropSpec colors, Func<string, IMarkupNode> parse)
             {
                 this.colors = colors;
+                this.parse = parse;
             }
 
             // The children of node into lines. Text joins the line; entering or leaving a
@@ -641,9 +702,14 @@ namespace Editor.Core.Formats
             // copy's own newline (Chrome's after its last block), and ends none.
             public void Walk(IMarkupNode node, Props look, Props block)
             {
+                // Word's picture of an equation it read as OMML, between its [if !msEquation] and [endif] comments, is skipped.
+                var fallback = false;
                 for (var c = 0; c < node.Count; c++)
                 {
                     var child = node.Child(c);
+                    if (fallback && child.Name == "#comment" && Ordinal.At(child.Text ?? "", "[endif]", 0)) fallback = false;
+                    if (fallback) continue;
+                    if (child.Name == "#comment" && this.Word(child.Text, block)) fallback = c + 1 < node.Count && node.Child(c + 1).Name == "#comment" && Ordinal.At(node.Child(c + 1).Text ?? "", "[if !msEquation]", 0);
                     var atEnd = this.atEnd && Empty(node, c + 1);
                     if (child.Name == "#text") this.Join(child.Text, look, block);
                     // A br between text of one line block is a line break in its paragraph.
@@ -651,17 +717,20 @@ namespace Editor.Core.Formats
                     if (line) this.line.Add(Item.OfChar(ParaText.Line, look));
                     if (child.Name == "br" && !atEnd && !line) this.Break(block);
                     if (child.Name.IndexOf('#') == 0 || child.Name == "br" || Has(Skipped, child.Name)) continue;
-                    if (child.Name == "math" || child.Name == "img" || (child.Name == "span" && child.Attr("data-note") != null) || (child.Name == "figure" && child.Attr("data-smiles") != null))
+                    if (child.Name == "math" || child.Name == "img" || (child.Name == "span" && child.Attr("data-note") != null) || (child.Name == "figure" && child.Attr("data-smiles") != null) || child.Name == "hr")
                     {
                         this.Island(child, block);
                         continue;
                     }
 
-                    if (child.Name == "table")
+                    // A table deeper than TableGrid.Deepest is read as its text, with a loss line.
+                    if (child.Name == "table" && this.depth < TableGrid.Deepest)
                     {
                         this.Table(child, block);
                         continue;
                     }
+
+                    if (child.Name == "table") Lose(this.Losses, Markdown.TableDepth);
 
                     var isBlock = Has(Blocks, child.Name);
                     var inner = isBlock ? Shape(child, block) : block;
@@ -723,31 +792,73 @@ namespace Editor.Core.Formats
                 }
             }
 
-            // An object's element: an equation from math's TeX annotation (none: a loss line), an
+            // Word's equation: a comment [if gte msEquation 12]> holding OMML, one equation for each m:oMath in it. True when
+            // it read one, so the picture Word writes after it for other readers is skipped; false keeps the picture.
+            private bool Word(string comment, Props block)
+            {
+                if (comment == null || !Ordinal.At(comment, "[if gte msEquation", 0)) return false;
+                var open = comment.IndexOf('>');
+                var close = comment.LastIndexOf('<');
+                if (open < 0 || close <= open) return false;
+
+                var maths = new List<string>();
+                Equations(this.parse(MathTex.OpenTags(comment.Substring(open + 1, close - open - 1))), maths);
+                for (var m = 0; m < maths.Count; m++)
+                {
+                    if (maths[m] == null) return false;
+                }
+
+                for (var m = 0; m < maths.Count; m++)
+                {
+                    if (this.line.Count == 0) this.shape = block;
+                    this.line.Add(Item.OfObject(null, Markdown.Equation, Props.Empty, maths[m]));
+                    if (this.deleted > 0) this.Struck++;
+                }
+
+                return maths.Count > 0;
+            }
+
+            // The LaTeX of each m:oMath under node, in order; null for one that does not convert.
+            private static void Equations(IMarkupNode node, List<string> maths)
+            {
+                for (var c = 0; c < node.Count; c++)
+                {
+                    if (node.Child(c).Name == "m:omath") maths.Add(MathTex.FromOmml(node.Child(c)));
+                    else Equations(node.Child(c), maths);
+                }
+            }
+
+            // An object's element: an equation from math's TeX annotation, else from its presentation MathML (neither, or
+            // an empty one: a loss line), an
             // image with a safe src (else the loss line ImageSrc), a note from span data-note, a
-            // SMILES from figure data-smiles, a block of its own. Nothing else in it is read. One in
+            // SMILES from figure data-smiles, and a horizontal line from hr, each a block of its own. Nothing else in it is read. One in
             // a del counts as struck.
             private void Island(IMarkupNode node, Props block)
             {
-                var tex = node.Name == "math" ? Tex(node) : null;
+                // A TeX annotation, even an empty one, is the source; else the presentation, when it reads to something.
+                var annotated = node.Name == "math" ? Tex(node) : null;
+                var tex = annotated ?? (node.Name == "math" ? MathTex.FromMathML(node) : null);
+                if (annotated == null && tex == "") tex = null;
                 var src = node.Name == "img" ? node.Attr("src") ?? "" : null;
                 var width = node.Attr("width");
                 var wide = SpecTable.SafeWidth(width);
                 var alt = node.Attr("alt");
                 Item item = null;
-                if (tex != null) item = Item.OfObject(null, Markdown.Equation, Props.Empty, tex);
+                if (tex != null) item = Item.OfObject(null, Markdown.Equation, node.Attr("display") == "block" ? Props.Empty.With(SpecTable.Display, SpecTable.On) : Props.Empty, tex);
                 if (node.Name == "math" && tex == null) Lose(this.Losses, "equation");
                 if (src != null && SpecTable.SafeImage(src)) item = Item.OfObject(null, Markdown.Image, Props.Empty.With("src", src).With("alt", ParaText.Alt(alt)).With("width", wide ? width : null), "");
                 if (src != null && !SpecTable.SafeImage(src)) Lose(this.Losses, Markdown.ImageSrc);
                 if (node.Name == "span") item = Item.OfObject(null, Markdown.Note, Props.Empty, node.Attr("data-note"));
                 if (node.Name == "figure") item = Item.OfObject(null, Markdown.Smiles, Props.Empty, node.Attr("data-smiles"));
+                if (node.Name == "hr") item = Item.OfObject(null, Markdown.Rule, Props.Empty, "");
                 if (item == null) return;
 
                 if (this.deleted > 0) this.Struck++;
-                if (node.Name == "figure") this.End();
-                if (node.Name == "figure") this.Items.Add(Item.OfBreak(Shape(node, block)));
-                if (node.Name == "figure") this.Items.Add(item);
-                if (node.Name == "figure") return;
+                var own = node.Name == "figure" || node.Name == "hr";
+                if (own) this.End();
+                if (own) this.Items.Add(Item.OfBreak(Shape(node, block)));
+                if (own) this.Items.Add(item);
+                if (own) return;
                 if (this.line.Count == 0) this.shape = block;
                 this.line.Add(item);
             }
@@ -810,15 +921,14 @@ namespace Editor.Core.Formats
                 this.Items.Add(Item.OfObject(null, TableGrid.Type, Props.Empty, source));
             }
 
-            // A cell's content as its code: its blocks, read as a Read reads them.
+            // A cell's content as its code: its blocks, read as a Read reads them, objects and nested tables too.
             private string Cell(IMarkupNode cell)
             {
-                var reader = new Reader(this.colors);
+                var reader = new Reader(this.colors, this.parse);
+                reader.depth = this.depth + 1;
                 reader.Walk(cell, Props.Empty, Props.Empty);
                 reader.End();
-                var items = new List<Item>();
-                for (var i = 0; i < reader.Items.Count; i++) if (reader.Items[i].Kind != ItemKind.Object) items.Add(reader.Items[i]);
-                if (items.Count < reader.Items.Count) Lose(this.Losses, Markdown.CellObject);
+                var items = reader.Items;
                 for (var i = 0; i < reader.Losses.Count; i++) Lose(this.Losses, reader.Losses[i]);
                 this.Struck += reader.Struck;
                 if (items.Count == 0 || items[0].Kind != ItemKind.Break) items.Insert(0, Item.OfBreak(Props.Empty));

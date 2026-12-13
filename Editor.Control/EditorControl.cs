@@ -6,6 +6,8 @@ namespace Editor.Control
     using Editor.Control.Input;
     using Editor.Control.View;
     using Editor.Core.Commands;
+    using Editor.Core.Formats;
+    using Editor.Core.Model;
     using Editor.Core.Sync;
 
     /// <summary>An editor on a host element: a view of the session, the input that feeds it (the body's and the table cells'), the island popover and the table tools.</summary>
@@ -19,6 +21,7 @@ namespace Editor.Control
         private readonly CellInput cells;
         private readonly TableTools tables;
         private readonly Action<Touched> redraw;
+        private bool mounted = true;
 
         private EditorControl(Element host, Session session, IslandRenderers renderers)
         {
@@ -79,6 +82,53 @@ namespace Editor.Control
             if (this.session.Status.Length == 0) this.islands.OpenBefore();
         }
 
+        /// <summary>
+        /// Alt+= puts in a new empty equation, as Word does (<see cref="Commands.Equation"/>: Display on an empty line,
+        /// else inline), with the popover on it. Without this call the key stays the browser's; the toolbar's Equation turns it on.
+        /// </summary>
+        internal void AllowEquations()
+        {
+            this.router.AltEquals = () => this.Insert(Commands.Equation(""));
+        }
+
+        /// <summary>A pasted picture file goes in as an image (<see cref="InsertImage"/>); without this call a paste takes only text. The toolbar's inserts turn it on.</summary>
+        internal void AllowImages()
+        {
+            this.router.PastedImage = file => this.InsertImage(file, false);
+        }
+
+        /// <summary>
+        /// Puts a picture file in as an image (<see cref="ImageFile"/>) once it is read, with the popover on it when
+        /// <paramref name="popover"/>. Text selected meanwhile is not replaced: the picture goes in at the caret; an
+        /// editor gone by then takes nothing. A file the browser cannot draw is refused with the note a refused src gets.
+        /// </summary>
+        internal void InsertImage(File file, bool popover)
+        {
+            var asked = this.session.Selection;
+            ImageFile.Read(file, url =>
+            {
+                if (!this.mounted) return;
+                // Refused as a command, so the host's note shows it (Notes), as for a .txt.
+                if (url == null)
+                {
+                    this.Run((doc, sel, marks, specs, ids) => new Edit(new System.Collections.Generic.List<Editor.Core.Ops.Op>(), sel, marks, Commands.ImageSource));
+                    return;
+                }
+
+                var now = this.session.Selection;
+                if (!now.SameAs(asked)) this.session.Select(Sel.Caret(now.Path, now.Head.Offset));
+                var command = Commands.Object(Markdown.Image, null, Props.Empty.With("src", url).With("alt", file.Name));
+                if (popover) this.Insert(command);
+                else this.Run(command);
+            });
+        }
+
+        /// <summary>Pastes html, else plain text, at the selection, as a paste does (the toolbar's Paste button).</summary>
+        internal void Paste(string html, string text)
+        {
+            this.router.PasteText(html, text);
+        }
+
         /// <summary>Undo: takes back this seat's own newest edit. Other seats' edits stay.</summary>
         public void Undo()
         {
@@ -119,6 +169,7 @@ namespace Editor.Control
         /// <summary>Stops listening and closes the popover. The host keeps what was last drawn.</summary>
         public void Unmount()
         {
+            this.mounted = false;
             this.session.Changed -= this.redraw;
             try
             {

@@ -118,8 +118,10 @@ namespace Editor.Core.Surface
         /// A table a format read, as a new one in the flow at <paramref name="path"/> (a file's text
         /// or a paste adds one; KeepsTables lets no other Edit): a new id, one Insert of its row and
         /// column objects into the flow it owns, and each cell's content from its code in the source
-        /// (TableGrid.Code): an Insert of its paragraphs and text, and a Set of each row of the first
-        /// paragraph's shape on the break the cell is born with. A cell with nothing makes no op.
+        /// (TableGrid.Code): an Insert of its paragraphs, text and objects (each taken as new, by
+        /// <see cref="Take"/>, its own ops after the cell's Insert, so no flow gets ops before the object
+        /// that owns it), and a Set of each row of the first paragraph's shape on the break the cell is
+        /// born with. A cell with nothing makes no op.
         /// </summary>
         public static Item Grid(string path, Item item, Ids ids, List<Op> owned)
         {
@@ -142,8 +144,10 @@ namespace Editor.Core.Surface
                     var cell = TableGrid.Cell(path + "/" + id, parts[r].Id, parts[rows.Length + c].Id);
                     var items = TableGrid.Items(cells[c]);
                     var rest = new Item[items.Count - 1];
-                    for (var k = 1; k < items.Count; k++) rest[k - 1] = items[k].Kind == ItemKind.Char ? Item.OfChar(ParaText.Plain(ParaText.Clean(items[k].Text)), items[k].Props) : items[k];
+                    var inner = new List<Op>();
+                    for (var k = 1; k < items.Count; k++) rest[k - 1] = items[k].Kind == ItemKind.Char ? Item.OfChar(ParaText.Plain(ParaText.Clean(items[k].Text)), items[k].Props) : items[k].Kind == ItemKind.Object ? Take(cell, items[k], ids, inner) : items[k];
                     if (rest.Length > 0) owned.Add(new InsertOp(cell, 1, rest));
+                    owned.AddRange(inner);
                     for (var p = 0; p < items[0].Props.Count; p++) owned.Add(new SetOp(cell, 0, 1, items[0].Props.KeyAt(p), items[0].Props.ValueAt(p)));
                 }
             }
@@ -276,8 +280,8 @@ namespace Editor.Core.Surface
 
         /// <summary>
         /// False when Replay would turn before into after by adding a table (unless mayAdd: a file's
-        /// text, s7k), by giving a table it keeps another number of rows or columns, or by putting an
-        /// object in a cell: an Edit changes the text and looks of cells only.
+        /// text, s7k) or by giving a table it keeps another number of rows or columns, in the body or
+        /// in a cell at any depth: an Edit changes the text, looks and objects of cells, not the grids.
         /// </summary>
         public static bool KeepsTables(List<Item> before, List<Item> after, bool mayAdd)
         {
@@ -286,12 +290,17 @@ namespace Editor.Core.Surface
             var newText = Units(after, types);
             var diff = AtBoundary(Diff(oldText, newText), oldText, newText);
             for (var k = 0; !mayAdd && k < diff.Inserted.Length; k++) if (after[diff.Start + k].Type == TableGrid.Type) return false;
-            for (var k = 0; k < after.Count; k++) if (after[k].Type == TableGrid.Type && TableGrid.HoldsObject(after[k].Text)) return false;
             for (var k = 0; k < before.Count; k++)
             {
                 var gone = k >= diff.Start && k < diff.Start + diff.Removed;
                 var kept = k < diff.Start ? k : k - diff.Removed + diff.Inserted.Length;
-                if (!gone && before[k].Type == TableGrid.Type && TableGrid.Shape(before[k].Text) != TableGrid.Shape(after[kept].Text)) return false;
+                if (gone || before[k].Type != TableGrid.Type) continue;
+                if (TableGrid.Shape(before[k].Text) != TableGrid.Shape(after[kept].Text)) return false;
+
+                // Cell by cell, as Cells replays them: a table nested in one keeps its shape too.
+                var was = TableGrid.Codes(before[k].Text);
+                var now = TableGrid.Codes(after[kept].Text);
+                for (var c = 0; c < was.Count; c++) if (was[c] != now[c] && !KeepsTables(TableGrid.Items(was[c]), TableGrid.Items(now[c]), mayAdd)) return false;
             }
 
             return true;

@@ -418,7 +418,7 @@ namespace Editor.Control.View
                 }
                 else
                 {
-                    this.view.ShowCell(table, row, col, 0);
+                    this.view.ShowCell(this.TablePath(table), row, col, 0);
                 }
             }
             else
@@ -477,9 +477,17 @@ namespace Editor.Control.View
             return DomShims.Find(this.surface, "[data-test=object]", "data-id", id);
         }
 
+        // The flow of the table with this id, in the body or in a cell; the body's child when it is not drawn.
         private string TablePath(string id)
         {
-            return this.view.Path + "/" + id;
+            return this.Holder(id) + "/" + id;
+        }
+
+        // The path of the flow the table with this id stands in: the body or a cell.
+        private string Holder(string id)
+        {
+            var island = this.Island(id);
+            return island == null ? this.view.Path : this.view.HolderPath(island);
         }
 
         // Draws the tools for the active table, or none.
@@ -939,7 +947,7 @@ namespace Editor.Control.View
         {
             if (this.menuKind == "table")
             {
-                var island = this.Find(this.view.Path, this.menuTable);
+                var island = this.Find(this.Holder(this.menuTable), this.menuTable);
                 return island == null ? null : TableGrid.Size(island.Props.Get(TableGrid.HeightKey));
             }
 
@@ -1090,7 +1098,7 @@ namespace Editor.Control.View
             var active = Window.Instance.Document.ActiveElement;
             var focus = active != null && this.menu.Contains(active) ? active.GetAttribute("data-test") : null;
             var key = this.menuKind == "table" ? TableGrid.HeightKey : TableGrid.SizeKey;
-            var path = this.menuKind == "table" ? this.view.Path : this.TablePath(this.menuTable);
+            var path = this.menuKind == "table" ? this.Holder(this.menuTable) : this.TablePath(this.menuTable);
             this.Run(Commands.Prop(path, this.menuId, key, size ?? ""));
             var kind = this.menuKind;
             var id = this.menuId;

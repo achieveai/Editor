@@ -109,7 +109,7 @@ namespace Editor.Demo
             this.authority = new Authority(reader.Doc, 0, specs);
             this.authority.Acked += this.acked;
             this.session = new Session("P", "you", this.authority.Doc.Clone(), this.authority.Version, specs);
-            this.session.Html = new Editor.Core.Formats.Html(Editor.Control.Dom.DomMarkup.Parse, specs);
+            this.session.Html = new Editor.Core.Formats.Html(Editor.Control.Dom.DomMarkup.Parse, specs) { Presentation = Editor.Control.View.EquationMath.Presentation };
             this.session.Outgoing += this.outgoing;
             this.session.Changed += this.changed;
             this.editor = EditorControl.Mount(this.surface, this.session, this.renderers);
@@ -158,7 +158,9 @@ namespace Editor.Demo
                 this.reading = false;
             }
 
-            if (Window.Instance.Document.ActiveElement != this.markdown) ((TextAreaElement)this.markdown).Value = read.Text;
+            // The file's text: the pictures' data after it, as a save writes them.
+            var resources = Markdown.Write(this.session.Doc.Open(Doc.Body), this.session.Specs, this.session.Doc).Resources;
+            if (Window.Instance.Document.ActiveElement != this.markdown) ((TextAreaElement)this.markdown).Value = Markdown.WithResources(read.Text, resources);
             this.losses.TextContent = read.Losses.Count == 0 ? "" : "Markdown leaves out: " + LlmConsole.Joined(read.Losses, ", ");
         }
     }

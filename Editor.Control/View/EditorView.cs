@@ -136,10 +136,22 @@ namespace Editor.Control.View
             return TableGrid.Cell(this.TablePath(cell), cell.GetAttribute("data-row"), cell.GetAttribute("data-col"));
         }
 
-        /// <summary>The path of the flow of the table a cell is in.</summary>
+        /// <summary>The path of the flow of the table a cell is in, at any depth.</summary>
         public string TablePath(Element cell)
         {
-            return this.flow.Path + "/" + cell.Closest("[data-test=object]").GetAttribute("data-id");
+            var island = cell.Closest("[data-test=object]");
+            return this.HolderPath(island) + "/" + island.GetAttribute("data-id");
+        }
+
+        /// <summary>
+        /// The path of the flow an island of this surface stands in: the body's, or the cell's that
+        /// holds it, at any depth. The flow the island's object owns is this, "/" and its id.
+        /// </summary>
+        public string HolderPath(Element island)
+        {
+            // By its own ancestors, not HostOf: a cell a redraw just swapped out still names its flow.
+            for (var up = island.ParentNode; up != null && up != this.surface; up = up.ParentNode) if (IsCellNode(up)) return this.CellPath(up.As<Element>());
+            return this.flow.Path;
         }
 
         /// <summary>The units of a cell ahead of a DOM point inside it, over all its paragraphs.</summary>
@@ -167,12 +179,12 @@ namespace Editor.Control.View
 
         /// <summary>
         /// Puts the caret in a cell, offset units into its first paragraph, as the session's
-        /// selection and the browser's. The cell is found by its table's id and its row's and
-        /// column's ids; none, no caret.
+        /// selection and the browser's. The cell is found by its table's path (in the body or in a
+        /// cell) and its row's and column's ids; none, no caret.
         /// </summary>
         public void ShowCell(string table, string row, string col, int offset)
         {
-            var path = TableGrid.Cell(this.flow.Path + "/" + table, row, col);
+            var path = TableGrid.Cell(table, row, col);
             if (this.HostFor(path) == null) return;
 
             var cell = this.Find(path);
@@ -344,15 +356,17 @@ namespace Editor.Control.View
 
             var anchor = this.ToModel(host, selection.AnchorNode, selection.AnchorOffset);
             var head = anchor;
+            var path = this.PathOf(host);
             if (host == this.surface)
             {
+                // The island of the anchor's flow the focus is in: a table nested in a cell is inside another.
                 var island = other.Closest("[data-test=object]");
-                var index = island == null ? -1 : this.IndexOf(island.GetAttribute("data-id"));
+                while (island != null && this.HolderPath(island) != path) island = island.ParentNode.As<Element>().Closest("[data-test=object]");
+                var index = island == null ? -1 : this.IndexOf(path, island.GetAttribute("data-id"));
                 if (index >= 0) head = anchor <= index ? index + 1 : index;
                 DomShims.FocusStill(this.surface);
             }
 
-            var path = this.PathOf(host);
             this.session.Select(new Sel(new Pos(path, anchor, Bias.Before), new Pos(path, head, Bias.Before)));
             this.ShowSelection();
             return true;
@@ -365,20 +379,24 @@ namespace Editor.Control.View
         }
 
         /// <summary>
-        /// A press on an island picks it: the selection is the island, shown and marked. False
-        /// when the target is not an island of this surface; the browser then has the press.
+        /// A press on an island picks it, in the body or in a cell: the selection is the island in
+        /// the flow it stands in, shown and marked. False when the target is not an island of this
+        /// surface; the browser then has the press.
         /// </summary>
         public bool Pick(Element target)
         {
-            // A press in a cell is the browser's: it puts the caret in the cell.
-            if (target != null && this.CellOf(target) != null) return false;
+            // A press on a cell's text is the browser's: it puts the caret in the cell. An island in the cell is picked.
             var island = target == null ? null : target.Closest("[data-test=object]");
-            var index = island == null || !this.surface.Contains(island) ? -1 : this.IndexOf(island.GetAttribute("data-id"));
+            var cell = target == null ? null : this.CellOf(target);
+            if (island == null || !this.surface.Contains(island) || (cell != null && !cell.Contains(island))) return false;
+            var host = this.HostOf(island.ParentNode);
+            var path = this.PathOf(host);
+            var index = this.IndexOf(path, island.GetAttribute("data-id"));
             if (index < 0) return false;
 
             // Where it is: a press far down a scrolled editor keeps its place.
-            DomShims.FocusStill(this.surface);
-            this.session.Select(new Sel(new Pos(this.flow.Path, index, Bias.Before), new Pos(this.flow.Path, index + 1, Bias.Before)));
+            DomShims.FocusStill(host);
+            this.session.Select(new Sel(new Pos(path, index, Bias.Before), new Pos(path, index + 1, Bias.Before)));
             this.ShowSelection();
             this.MarkPicks();
             return true;
@@ -419,42 +437,33 @@ namespace Editor.Control.View
             return node.NodeType == ElementType.Element && node.As<Element>().GetAttribute("data-test") == "object";
         }
 
-        // The island a paragraph's child is, bare or in the del of a struck one; null for a run or a br.
-        private static Element IslandOf(Node node)
-        {
-            if (IsIslandNode(node)) return node.As<Element>();
-            return node.NodeType == ElementType.Element && node.FirstChild != null && IsIslandNode(node.FirstChild) ? node.FirstChild.As<Element>() : null;
-        }
-
         // An island inside the session's selection, and only one, is picked: the browser paints no
-        // selection over an island. The live islands are patched in place, so a drag goes on.
+        // selection over an island. Every island of the surface, in a cell too, against the flow it
+        // stands in. The live islands are patched in place, so a drag goes on.
         private void MarkPicks()
         {
-            for (var p = 0; p < this.surface.ChildNodes.Length; p++)
+            var islands = this.surface.QuerySelectorAll("[data-test=object]");
+            for (var i = 0; i < islands.Length; i++)
             {
-                for (var run = this.surface.ChildNodes[p].FirstChild; run != null; run = run.NextSibling)
-                {
-                    var island = IslandOf(run);
-                    if (island == null) continue;
-
-                    var picked = this.Picked(this.IndexOf(island.GetAttribute("data-id")));
-                    if (picked == (island.GetAttribute("data-picked") != null)) continue;
-                    if (picked) island.SetAttribute("data-picked", "true");
-                    else island.RemoveAttribute("data-picked");
-                }
+                var island = islands[i].As<Element>();
+                var path = this.HolderPath(island);
+                var picked = this.Picked(path, this.IndexOf(path, island.GetAttribute("data-id")));
+                if (picked == (island.GetAttribute("data-picked") != null)) continue;
+                if (picked) island.SetAttribute("data-picked", "true");
+                else island.RemoveAttribute("data-picked");
             }
         }
 
-        private bool Picked(int index)
+        private bool Picked(string path, int index)
         {
             var sel = this.session.Selection;
-            return index >= 0 && sel.Path == this.flow.Path && sel.From <= index && index < sel.To;
+            return index >= 0 && sel.Path == path && sel.From <= index && index < sel.To;
         }
 
-        // The item index of the object with this id in the flow; -1 for none.
-        private int IndexOf(string id)
+        // The item index of the object with this id in the flow at path; -1 for none.
+        private int IndexOf(string path, string id)
         {
-            var items = this.flow.Items;
+            var items = this.Find(path).Items;
             for (var i = 0; i < items.Count; i++)
             {
                 if (items[i].Kind == ItemKind.Object && items[i].Id == id) return i;
@@ -463,18 +472,24 @@ namespace Editor.Control.View
             return -1;
         }
 
-        // Each island of a paragraph in the DOM whose type has a renderer: its picture, from its
-        // source and its item's props. A shadow root is outside outerHTML, so Report never sees it.
+        // Each island of a paragraph in the DOM whose type has a renderer, in its cells too: its
+        // picture, from its source and its item's props, in the flow it stands in. A shadow root
+        // is outside outerHTML, so Report never sees it.
         private void Paint(Node paragraph)
         {
-            for (var run = paragraph.FirstChild; run != null; run = run.NextSibling)
+            var islands = paragraph.As<Element>().QuerySelectorAll("[data-test=object]");
+            for (var i = 0; i < islands.Length; i++)
             {
-                var island = IslandOf(run);
-                var type = island == null ? null : island.GetAttribute("data-type");
-                if (type == null || !this.renderers.Has(type)) continue;
+                var island = islands[i].As<Element>();
+                var type = island.GetAttribute("data-type");
+                if (!this.renderers.Has(type)) continue;
 
-                var item = this.flow.Items[this.IndexOf(island.GetAttribute("data-id"))];
-                this.renderers.Paint(island, type, island.GetAttribute("data-text"), item.Props);
+                var path = this.HolderPath(island);
+                var item = this.Find(path).Items[this.IndexOf(path, island.GetAttribute("data-id"))];
+
+                // An equation draws as Display only where the island is marked so (alone in its paragraph).
+                var props = island.GetAttribute("data-display") == null ? item.Props.With(SpecTable.Display, null) : item.Props;
+                this.renderers.Paint(island, type, island.GetAttribute("data-text"), props);
             }
         }
 
@@ -511,11 +526,11 @@ namespace Editor.Control.View
 
         private Element Render(int start)
         {
-            return this.Render(this.flow, start, true);
+            return this.Render(this.flow, start);
         }
 
-        // A paragraph of a flow: the body's with its islands, a cell's without (no object goes in a cell).
-        private Element Render(Flow flow, int start, bool islands)
+        // A paragraph of a flow, the body's or a cell's, with its islands.
+        private Element Render(Flow flow, int start)
         {
             var paragraph = this.document.CreateElement("p");
             var items = flow.Items;
@@ -523,23 +538,23 @@ namespace Editor.Control.View
             // A paragraph's own look, a heading's say, is the paragraph rows of the item that holds its shape (ParaText.Head).
             var head = ParaText.Head(flow, start, this.specs);
             if (head >= 0) this.Draw(paragraph, items[head].Props, true);
-            this.Runs(paragraph, flow, start, islands);
+            this.Runs(paragraph, flow, start);
 
             // An empty block has no line box, so the caret could not enter it.
             if (paragraph.FirstChild == null) paragraph.AppendChild(this.document.CreateElement("br"));
             return paragraph;
         }
 
-        // The runs of the paragraph at start of flow into element, struck ones in a del; with
-        // islands, its islands too (a table cell draws only its text).
-        private void Runs(Element paragraph, Flow flow, int start, bool islands)
+        // The runs of the paragraph at start of flow into element, struck ones in a del, and its islands.
+        private void Runs(Element paragraph, Flow flow, int start)
         {
             var items = flow.Items;
             var end = ParaText.End(flow, start, this.specs);
+            var alone = ParaText.Text(flow, start, this.specs).Length == 1;
             var i = start + 1;
             while (i < end)
             {
-                if (islands && this.IsIsland(items[i])) paragraph.AppendChild(this.Island(items[i], this.Picked(i)));
+                if (this.IsIsland(items[i])) paragraph.AppendChild(this.Island(flow, items[i], this.Picked(flow.Path, i), alone));
                 if (!ParaText.IsText(items[i], this.specs))
                 {
                     i++;
@@ -606,12 +621,14 @@ namespace Editor.Control.View
         // (IslandRenderers.Paint). The props its type lists are
         // data-p-<key>, so a change of one swaps the paragraph; they are a host's keys, never
         // a hiding or a struck row. The unit walk counts the island as one U+FFFC. A picked one
-        // is marked data-picked. A table has no text: its grid is drawn in the island (Grid).
-        // Host CSS keys on its ed-* classes, never on data-test, the tests' contract.
-        private Element Island(Item item, bool picked)
+        // is marked data-picked. A Display equation alone in its paragraph is marked data-display; beside text it is
+        // inline, as in Word. A table has no text: its grid is drawn in the island (Grid).
+        // Host CSS keys on its ed-* classes, never on data-test, the tests' contract. The flow is
+        // the one it stands in, the body or a cell.
+        private Element Island(Flow flow, Item item, bool picked, bool alone)
         {
             var table = item.Type == TableGrid.Type;
-            var text = table ? "" : ParaText.Source(this.session.Doc, this.flow.Path, item, this.specs);
+            var text = table ? "" : ParaText.Source(this.session.Doc, flow.Path, item, this.specs);
             var island = this.document.CreateElement("span");
             island.SetAttribute("contenteditable", "false");
             island.SetAttribute("data-test", "object");
@@ -620,7 +637,8 @@ namespace Editor.Control.View
             island.SetAttribute("data-id", item.Id);
             island.SetAttribute("data-text", text);
             if (item.Props.Get(SpecTable.Locked) != null) island.SetAttribute("data-locked", "true");
-            if (table) this.Grid(island, item);
+            if (alone && item.Type == Editor.Core.Formats.Markdown.Equation && item.Props.Get(SpecTable.Display) != null) island.SetAttribute("data-display", "true");
+            if (table) this.Grid(flow, island, item);
             if (this.renderers.Has(item.Type))
             {
                 island.SetAttribute("data-drawn", "true");
@@ -651,12 +669,13 @@ namespace Editor.Control.View
         // the rows' and columns' size props (Sized, Heights). A grid with no row or no column, as when two
         // seats delete the last two at once, is a small empty box, picked and deleted as any
         // island.
-        private void Grid(Element island, Item item)
+        private void Grid(Flow flow, Element island, Item item)
         {
             // An attribute, not Style: Chromium adds a style attribute set through Style only when
             // it is read, after data-picked, so a fresh render would differ from the live one.
             island.SetAttribute("style", "user-select: none;");
-            var grid = TableGrid.Of(this.session.Doc, this.flow.Path + "/" + item.Id, this.specs);
+            var own = flow.Path + "/" + item.Id;
+            var grid = TableGrid.Of(this.session.Doc, own, this.specs);
             var table = this.document.CreateElement("table");
             table.SetAttribute("data-test", "table");
             table.SetAttribute("class", "ed-table");
@@ -681,8 +700,8 @@ namespace Editor.Control.View
                     cell.SetAttribute("data-row", grid.Rows[r]);
                     cell.SetAttribute("data-col", grid.Cols[c]);
                     if (grid.Struck.IndexOf(grid.Rows[r]) >= 0 || grid.Struck.IndexOf(grid.Cols[c]) >= 0) cell.SetAttribute("data-struck", "true");
-                    var text = this.Find(TableGrid.Cell(this.flow.Path + "/" + item.Id, grid.Rows[r], grid.Cols[c]));
-                    foreach (var start in ParaText.Starts(text, this.specs)) cell.AppendChild(this.Render(text, start, false));
+                    var text = this.Find(TableGrid.Cell(own, grid.Rows[r], grid.Cols[c]));
+                    foreach (var start in ParaText.Starts(text, this.specs)) cell.AppendChild(this.Render(text, start));
                     row.AppendChild(cell);
                 }
 

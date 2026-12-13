@@ -588,26 +588,306 @@ namespace Editor.Core.NetTests
             Assert.Equal("xy\n\n" + table, pasted.At("B").Read(Markdown.Format).Text);
         }
 
-        // A cell holds text only: a table, an equation or another object asked for in one is
-        // refused with the note, and nothing changes. Found by hand: Table read the first op of
-        // the refused edit and threw.
-        // Fails if Commands.Table or Commands.Object adds anything in a cell, or throws there.
+        // A cell holds what the body holds (m1-arch B; it held text only before): a table and an
+        // equation asked for in one are made there, both seats see them, the Markdown is a <table>
+        // whose cell holds the nested table (a pipe table, as the body writes one of plain cells) and
+        // the equation, and reading that text gives the same text back. Fails if a command refuses or
+        // throws in a cell, or if a cell's code drops an object.
         [Fact]
-        [Trait("Priority", "P1")]
-        public void A_table_or_an_object_asked_for_in_a_cell_is_refused_with_the_body_only_note()
+        [Trait("Priority", "P0")]
+        public void A_table_and_an_equation_asked_for_in_a_cell_are_made_there_and_read_back_as_written()
         {
             var room = WithTable();
             var a = room.At("A");
             var cell = TableGrid.Cell(Table, "r1", "c1");
             Type(cell, "ab")(a);
-            foreach (var command in new[] { Commands.Table(2, 2), Commands.Object(Markdown.Equation, "x^2") })
+            Select(a, cell, 3, 3);
+            a.Execute(Commands.Object(Markdown.Equation, "x^2"));
+            Select(a, cell, 1, 1);
+            a.Execute(Commands.Table(1, 2));
+            Assert.Equal("", a.Status);
+            var nested = a.Doc.Open(cell).Items.Find(item => item.Type == TableGrid.Type);
+            Type(TableGrid.Cell(cell + "/" + nested.Id, TableGrid.Of(a.Doc, cell + "/" + nested.Id, Specs).Rows[0], TableGrid.Of(a.Doc, cell + "/" + nested.Id, Specs).Cols[1]), "x")(a);
+
+            var text = a.Read(Markdown.Format).Text;
+            Assert.Equal("Hello\n\n<table>\n<tr>\n<td>\n\n|  | x |\n| --- | --- |\n\nab$x^2$\n\n</td>\n<td></td>\n</tr>\n<tr>\n<td></td>\n<td></td>\n</tr>\n</table>", text);
+            Assert.Equal(text, room.At("B").Read(Markdown.Format).Text);
+            var again = new Session("C", "user-C", new Doc(), 0, Specs);
+            Assert.Null(again.Edit(Markdown.File, Pair("", text)).Error);
+            Assert.Equal(text, again.Read(Markdown.Format).Text);
+        }
+
+        // An LLM Edit reaches into cells at any depth, and keeps every grid (critic F1, F2): the text
+        // of a cell that holds an image is edited, a row added to a nested table or a table added in a
+        // cell is refused with TableShape, and text joined to a nested table is refused (Alone, in a
+        // format that can move a cell's break). An outer cell's </td> is found by depth. Fails if a cell
+        // with an object refuses every Edit (the old HoldsObject rule), if a nested grid changes shape,
+        // if Crowded looks at the body only, or if HtmlRows ends the outer cell at a nested </td>.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void An_Edit_changes_text_beside_an_object_in_a_cell_and_keeps_nested_tables_whole()
+        {
+            var seat = new Session("L", "user-L", new Doc(), 0, Specs);
+            var image = "![p](images/a.png)";
+            var nested = "<table>\n<tr>\n<td>\n\nin\n\n</td>\n</tr>\n</table>";
+            var text = "<table>\n<tr>\n<td>\n\nbefore " + image + "\n\n</td>\n<td>\n\n" + nested + "\n\n</td>\n</tr>\n</table>";
+            Assert.Null(seat.Edit(Markdown.File, Pair("", text)).Error);
+            text = text.Replace(nested, "| in |\n| --- |");
+            Assert.Equal(text, seat.Read(Markdown.Format).Text);
+
+            Assert.Null(seat.Edit(Markdown.Format, Pair("before", "after")).Error);
+            Assert.Equal(text.Replace("before", "after"), seat.Read(Markdown.Format).Text);
+            Assert.Equal("images/a.png", seat.Doc.Flows.ConvertAll(f => f.Items.Find(i => i.Type == Markdown.Image)).Find(i => i != null).Props.Get("src"));
+
+            Assert.Equal(EditResult.TableShape, seat.Edit(Markdown.Format, Pair("| in |\n| --- |", "| in |\n| --- |\n| more |")).Error);
+            Assert.Equal(EditResult.TableShape, seat.Edit(Markdown.Format, Pair("after", "after\n\n| new |\n| --- |\n\nx")).Error);
+            Assert.Equal(text.Replace("before", "after"), seat.Read(Markdown.Format).Text);
+
+            // Table t's cell r1/c1 holds table n alone, then "x" in a paragraph of its own; the pair takes that break away.
+            var doc = new Doc();
+            new InsertOp(Doc.Body, 1, new[] { Item.OfBreak(Props.Empty), Item.OfObject("t", "table", Props.Empty) }).Apply(doc, Specs, null);
+            new InsertOp("b/t", 1, new[] { Item.OfObject("r1", "row", Props.Empty), Item.OfObject("c1", "col", Props.Empty) }).Apply(doc, Specs, null);
+            new InsertOp("b/t/r1/c1", 1, new[] { Item.OfObject("n", "table", Props.Empty), Item.OfBreak(Props.Empty), Item.OfChar("x", Props.Empty) }).Apply(doc, Specs, null);
+            new InsertOp("b/t/r1/c1/n", 1, new[] { Item.OfObject("r2", "row", Props.Empty), Item.OfObject("c2", "col", Props.Empty) }).Apply(doc, Specs, null);
+            var join = new FindReplace(",{\\\"break\\\":1},{\\\"text\\\":\\\"x\\\"}", ",{\\\"text\\\":\\\"x\\\"}");
+            Assert.Equal(EditResult.TableShape, TextEdit.Plan(doc.Open(Doc.Body), Specs, new Ids("L"), new List<FindReplace> { join }, new ItemsFormat(), doc).Error);
+        }
+
+        // Critic F3: a table whose cell holds an object is written as an HTML table, whose cells are
+        // Markdown blocks with no | escaping, so an equation with a | reads back as written and a later
+        // Edit of other text is kept. A nested HTML table pasted into a cell stays nested. Fails if Pipe
+        // writes such a table (the | splits the cell), or if a paste into a cell drops the nested table.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_cell_with_an_object_writes_an_html_table_and_a_pasted_nested_table_stays_nested()
+        {
+            var seat = new Session("L", "user-L", new Doc(), 0, Specs);
+            Assert.Null(seat.Edit(Markdown.File, Pair("", "| a | b |\n| --- | --- |\n| one | two |")).Error);
+            var table = seat.Doc.Open(Doc.Body).Items.Find(i => i.Type == TableGrid.Type);
+            var grid = TableGrid.Of(seat.Doc, Doc.Body + "/" + table.Id, Specs);
+            var cell = TableGrid.Cell(Doc.Body + "/" + table.Id, grid.Rows[0], grid.Cols[0]);
+            Select(seat, cell, 2, 2);
+            seat.Execute(Commands.Object(Markdown.Equation, "|x|"));
+            var text = seat.Read(Markdown.Format).Text;
+            Assert.StartsWith("<table>\n<tr>\n<td>\n\na$|x|$\n\n</td>", text);
+            Assert.Null(seat.Edit(Markdown.Format, Pair("two", "three")).Error);
+            Assert.Equal("|x|", ParaText.Source(seat.Doc, cell, seat.Doc.Open(cell).Items.Find(i => i.Type == Markdown.Equation), Specs));
+
+            seat.Html = new Html(AngleMarkup.Parse, Specs);
+            var other = TableGrid.Cell(Doc.Body + "/" + table.Id, grid.Rows[1], grid.Cols[0]);
+            Select(seat, other, 1, 1);
+            seat.Paste("<table><tr><td><p>n1</p></td><td><p>n2</p></td></tr></table>", "n1\tn2");
+            Assert.Equal("", seat.Status);
+            Assert.Contains("<td>\n\n| n1 | n2 |\n| --- | --- |\n\none\n\n</td>", seat.Read(Markdown.Format).Text);
+        }
+
+        // Review F-006: each level of nesting quotes its cells' codes once more, so a 20-deep table cost about 27M units
+        // on load and on every save. Tables nest at most TableGrid.Deepest (5) deep: the file reader reads a deeper
+        // one as text, so its block is locked and keeps its bytes, in bounded time; a table at the cap still reads as
+        // tables. Fails if HtmlRows or the pipe reader takes a table past the cap (the 20-deep read then runs for minutes).
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_table_nested_past_the_cap_loads_as_a_locked_block_quickly_and_saves_byte_exact()
+        {
+            // Without the cap, 20 deep takes minutes (each level doubles the code); with it, both take well under a second.
+            Within(2000, () =>
             {
-                Select(a, cell, 1, 1);
-                a.Execute(command);
-                Assert.Equal(Commands.BodyOnly, a.Status);
-                Assert.Equal("ab", Text(room, cell));
-                Assert.Equal(new[] { "b", Table, cell }, a.Doc.Flows.ConvertAll(f => f.Path).ToArray());
+                foreach (var deep in new[] { 6, 20 })
+                {
+                    var file = "Top\n\n" + Nested(deep, "a \"quoted\" \\ word") + "\n";
+                    var seat = new Session("D", "user-D", new Doc(), 0, Specs);
+                    Assert.Null(seat.Edit(Markdown.File, Pair("", file)).Error);
+                    Assert.Equal(file, Layout.Save(file, seat.Doc, Specs));
+                    Assert.NotNull(seat.Doc.Open(Doc.Body).Items.Find(item => item.Kind == ItemKind.Object).Props.Get(SpecTable.Locked));
+                    Assert.Equal(0, Deepest(seat.Doc));
+                }
+            });
+
+            var five = new Session("D", "user-D", new Doc(), 0, Specs);
+            var atCap = "Top\n\n" + Nested(5, "x") + "\n";
+            Assert.Null(five.Edit(Markdown.File, Pair("", atCap)).Error);
+            Assert.Equal(5, Deepest(five.Doc));
+            Assert.Equal(atCap, Layout.Save(atCap, five.Doc, Specs));
+        }
+
+        // Review round 2 (r2-security:0): the cap bounded only well-formed nests. With every closing line broken, the
+        // reader read the nest again from each inner <table> line, at each depth (about N^6 line visits). A table that is
+        // not HtmlTable's shape now costs one pass (HtmlShape), so a ~5 KB file of 100 levels loads, saves and reads back
+        // at once, as text. Fails, past its time box, if HtmlRows reads cells before it checks the closing lines.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_nest_with_broken_closing_lines_loads_and_saves_in_bounded_time()
+        {
+            foreach (var deep in new[] { 30, 100 })
+            {
+                var file = "Top\n\n" + Nested(deep, "x").Replace("</table>", "</tablex>") + "\n";
+                Within(1000, () =>
+                {
+                    var seat = new Session("D", "user-D", new Doc(), 0, Specs);
+                    Assert.Null(seat.Edit(Markdown.File, Pair("", file)).Error);
+                    Assert.Equal(file, Layout.Save(file, seat.Doc, Specs));
+                    Assert.Equal(file, seat.Read(Markdown.File).Text + "\n");
+
+                    // No HTML table reads; the innermost pipe table does.
+                    Assert.Equal(1, Deepest(seat.Doc));
+                });
             }
+        }
+
+        // Review round 2 (r2-tests:0): the clipboard's HTML reader stops at TableGrid.Deepest too, with the loss line
+        // "table depth", reading a deeper table as its text. Fails if Reader.Walk takes a table past the cap.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void An_html_table_nested_past_the_cap_reads_to_the_cap_with_a_loss_line()
+        {
+            var html = "<p>x</p>";
+            for (var level = 0; level < 7; level++) html = "<table><tr><td>" + html + "</td></tr></table>";
+            Within(1000, () =>
+            {
+                var read = new Html(AngleMarkup.Parse, Specs).Read(html);
+                Assert.Contains(Markdown.TableDepth, read.Losses);
+                Assert.Equal(TableGrid.Deepest, Levels(read.Items));
+            });
+        }
+
+        // How many tables nest in the items, through their cells' codes.
+        private static int Levels(List<Item> items)
+        {
+            var deepest = 0;
+            foreach (var item in items)
+            {
+                if (item.Type != TableGrid.Type || item.Text == null) continue;
+                foreach (var code in TableGrid.Codes(item.Text)) deepest = Math.Max(deepest, 1 + Levels(TableGrid.Items(code)));
+            }
+
+            return deepest;
+        }
+
+        // Runs the act on its own thread and fails when it takes over ms: a broken cap fails the test, not hangs the run.
+        private static void Within(int ms, Action act)
+        {
+            var task = System.Threading.Tasks.Task.Run(act);
+            Assert.True(task.Wait(ms), "took over " + ms + " ms");
+        }
+
+        // Review F-006: a command or a paste that would put a table deeper than the cap changes nothing and says so;
+        // at the cap it goes in. Fails if Commands.Object or Commands.Paste lets a sixth level in.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_table_or_a_paste_past_the_nesting_cap_is_refused_with_a_note()
+        {
+            var seat = new Session("D", "user-D", new Doc(), 0, Specs);
+            Assert.Null(seat.Edit(Markdown.File, Pair("", "Top")).Error);
+            var path = Doc.Body;
+            var at = 4;
+            for (var level = 1; level <= TableGrid.Deepest; level++)
+            {
+                Select(seat, path, at, at);
+                seat.Execute(Commands.Table(1, 1));
+                Assert.Equal("", seat.Status);
+                var table = path + "/" + seat.Doc.Open(path).Items.Find(item => item.Type == TableGrid.Type).Id;
+                var grid = TableGrid.Of(seat.Doc, table, Specs);
+                path = TableGrid.Cell(table, grid.Rows[0], grid.Cols[0]);
+                Type(path, "c" + level)(seat);
+                at = 1;
+            }
+
+            Assert.Equal(TableGrid.Deepest, TableGrid.Depth(path));
+            var json = DocDump.Write(seat.Doc);
+            Select(seat, path, 1, 1);
+            seat.Execute(Commands.Table(1, 1));
+            Assert.Equal(Commands.TooDeep, seat.Status);
+            seat.Execute(Commands.Paste(Markdown.Read("| p |\n| --- |").Items));
+            Assert.Equal(Commands.TooDeep, seat.Status);
+            Assert.Equal(json, DocDump.Write(seat.Doc));
+
+            // One level up, a one-level paste fits and a two-level one does not.
+            var cell = path;
+            for (var cut = 0; cut < 3; cut++) cell = cell.Substring(0, cell.LastIndexOf('/'));
+            Assert.Equal(TableGrid.Deepest - 1, TableGrid.Depth(cell));
+            Select(seat, cell, 1, 1);
+            seat.Execute(Commands.Paste(Markdown.Read("<table>\n<tr>\n<td>\n\n| p |\n| --- |\n\n</td>\n</tr>\n</table>").Items));
+            Assert.Equal(Commands.TooDeep, seat.Status);
+            seat.Execute(Commands.Paste(Markdown.Read("| p |\n| --- |").Items));
+            Assert.Equal("", seat.Status);
+        }
+
+        // Review F-010: a data picture in a table's cell, and one in a cell of a table nested in a cell, write as a label
+        // in the cell's Markdown and one definition each in the resources block; the view an agent reads holds no
+        // base64; the file loads back with both pictures' data, nothing locked, and saves unedited byte for byte.
+        // Fails if a cell's picture writes its data inline, if Resolve misses a nested cell, or if a save moves a byte.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_data_picture_in_a_cell_and_in_a_nested_cell_saves_by_label_and_loads_back_with_its_data()
+        {
+            const string Red = "data:image/png;base64,UkVE";
+            const string Blue = "data:image/png;base64,QkxVRQ==";
+            var seat = new Session("D", "user-D", new Doc(), 0, Specs);
+            Assert.Null(seat.Edit(Markdown.File, Pair("", "Top")).Error);
+            Select(seat, Doc.Body, 4, 4);
+            seat.Execute(Commands.Table(1, 2));
+            var table = Doc.Body + "/" + seat.Doc.Open(Doc.Body).Items.Find(item => item.Type == TableGrid.Type).Id;
+            var grid = TableGrid.Of(seat.Doc, table, Specs);
+            var first = TableGrid.Cell(table, grid.Rows[0], grid.Cols[0]);
+            var second = TableGrid.Cell(table, grid.Rows[0], grid.Cols[1]);
+            Type(first, "a")(seat);
+            Select(seat, first, 2, 2);
+            seat.Execute(Commands.Object(Markdown.Image, null, Props.Empty.With("src", Red).With("alt", "r")));
+            Type(second, "b")(seat);
+            Select(seat, second, 2, 2);
+            seat.Execute(Commands.Table(1, 1));
+            var nested = second + "/" + seat.Doc.Open(second).Items.Find(item => item.Type == TableGrid.Type).Id;
+            var inner = TableGrid.Of(seat.Doc, nested, Specs);
+            var deep = TableGrid.Cell(nested, inner.Rows[0], inner.Cols[0]);
+            Type(deep, "c")(seat);
+            Select(seat, deep, 2, 2);
+            seat.Execute(Commands.Object(Markdown.Image, null, Props.Empty.With("src", Blue).With("alt", "u")));
+            Assert.Equal("", seat.Status);
+            Assert.Equal(Red + " " + Blue, Srcs(seat.Doc));
+
+            Assert.DoesNotContain("base64", seat.Read(Markdown.Format).Text);
+            var written = Markdown.Write(seat.Doc.Open(Doc.Body), Specs, seat.Doc);
+            Assert.DoesNotContain("base64", written.Text);
+            var defs = written.Resources.Split('\n');
+            Assert.Equal(3, defs.Length);
+            for (var d = 1; d < defs.Length; d++) Assert.Contains("]" + defs[d].Substring(0, defs[d].IndexOf(']') + 1), written.Text);
+
+            var file = Markdown.WithResources(written.Text, written.Resources) + "\n";
+            var loaded = new Session("L", "user-L", new Doc(), 0, Specs);
+            Assert.Null(loaded.Edit(Markdown.File, Pair("", file)).Error);
+            Assert.Equal(Red + " " + Blue, Srcs(loaded.Doc));
+            Assert.DoesNotContain(loaded.Doc.Open(Doc.Body).Items, item => item.Props.Get(SpecTable.Locked) != null);
+            Assert.DoesNotContain("base64", loaded.Read(Markdown.Format).Text);
+            Assert.Equal(file, Layout.Save(file, loaded.Doc, Specs));
+        }
+
+        // The srcs of the doc's pictures, flow by flow, a space apart.
+        private static string Srcs(Doc doc)
+        {
+            var srcs = "";
+            for (var f = 0; f < doc.Flows.Count; f++)
+            {
+                foreach (var item in doc.Flows[f].Items) if (item.Type == Markdown.Image) srcs += (srcs.Length == 0 ? "" : " ") + item.Props.Get("src");
+            }
+
+            return srcs;
+        }
+
+        // An HTML table that holds a table deep tables deep, the innermost cell holding text as a pipe table writes it,
+        // as Markdown writes it: deep tables in all.
+        private static string Nested(int deep, string text)
+        {
+            var inner = "| " + text + " |\n| --- |";
+            for (var level = 1; level < deep; level++) inner = "<table>\n<tr>\n<td>\n\n" + inner + "\n\n</td>\n</tr>\n</table>";
+            return inner;
+        }
+
+        // How many tables hold the deepest flow of the doc (TableGrid.Depth).
+        private static int Deepest(Doc doc)
+        {
+            var deepest = 0;
+            for (var f = 0; f < doc.Flows.Count; f++) deepest = Math.Max(deepest, TableGrid.Depth(doc.Flows[f].Path));
+            return deepest;
         }
 
         private static List<FindReplace> Pair(string find, string replace)

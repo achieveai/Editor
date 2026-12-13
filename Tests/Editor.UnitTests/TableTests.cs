@@ -1165,5 +1165,106 @@ namespace Editor.UnitTests
 
             stage.Clear();
         }
+
+        // Rich cells (m5): a cell holds what the body holds. An object made in a cell is drawn as
+        // an island in that cell's paragraph, and a press on it picks it in the cell's flow, as one
+        // in the body is picked. Fails if a cell draws only its text (Render without islands), or
+        // if Pick leaves every press in a cell to the browser or picks in the body.
+        [Test]
+        public static void An_object_in_a_cell_is_drawn_there_and_a_press_picks_it_in_the_cells_flow(Assert assert)
+        {
+            var seat = new Relay("Hello", 1).Seats[0];
+            seat.Select(Sel.Caret(Doc.Body, 6));
+            seat.Execute(Commands.Table(2, 2));
+            var cell = TableGrid.Cell("b/A.1", "A.2", "A.4");
+            seat.Execute(Commands.Retext(cell, "x"));
+            seat.Select(Sel.Caret(cell, seat.Doc.Open(cell).Items.Count));
+            seat.Execute(Commands.Object("note", "n1"));
+            var stage = new Stage();
+            var surface = stage.Mount(seat);
+
+            var island = CellAt(surface, "A.2", "A.4").QuerySelector("[data-test=object][data-type=note]");
+            assert.IsTrue(island != null, "the note is drawn in its cell");
+            assert.Equal(island == null ? "" : island.GetAttribute("data-text"), "n1", "with its text");
+            assert.IsTrue(island != null && TestDom.Press(island), "a press on it is stopped");
+            assert.Equal(seat.Selection.Path + " " + (seat.Selection.To - seat.Selection.From), cell + " 1", "and picks it in the cell's flow");
+            assert.IsTrue(island != null && island.GetAttribute("data-picked") != null, "it is marked picked");
+            assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
+
+            stage.Clear();
+        }
+
+        // Review F-004: deleting the row under an open popover (on an object in a cell) hides the row, not the object,
+        // so the popover's next redraw measured an island no longer drawn and threw. It closes, and another seat's
+        // delete sets IslandEditor.Deleted. Fails if OnChanged shows a popover whose island is not drawn.
+        [Test]
+        public static void Deleting_the_row_under_an_open_popover_closes_it(Assert assert)
+        {
+            var relay = new Relay("Hello", 2);
+            var a = relay.Seats[0];
+            var b = relay.Seats[1];
+            a.Select(Sel.Caret(Doc.Body, 6));
+            a.Execute(Commands.Table(2, 2));
+            var cell = TableGrid.Cell("b/A.1", "A.2", "A.4");
+            a.Execute(Commands.Retext(cell, "x"));
+            a.Select(Sel.Caret(cell, a.Doc.Open(cell).Items.Count));
+            a.Execute(Commands.Object("note", "n1"));
+            relay.Drain();
+            var stage = new Stage();
+            var surface = stage.Mount(a);
+            var document = Window.Instance.Document;
+
+            TestDom.Click(CellAt(surface, "A.2", "A.4").QuerySelector("[data-test=object][data-type=note]"));
+            assert.IsTrue(document.QuerySelector("[data-test=island-editor]") != null, "a click opens the popover on the note in the cell");
+            b.Execute(Commands.DeleteRow("b/A.1", "A.2"));
+            string thrown = null;
+            try
+            {
+                relay.Drain();
+            }
+            catch (Exception error)
+            {
+                thrown = error.Message;
+            }
+
+            assert.Equal(thrown, null, "the delete reaches the seat without an error");
+            assert.IsTrue(document.QuerySelector("[data-test=island-editor]") == null, "deleting its row closes the popover");
+            assert.Equal(a.Status, IslandEditor.Deleted, "and the seat says why");
+            assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
+
+            stage.Clear();
+        }
+
+        // Rich cells (m5): Tab in a table nested in a cell walks that table's cells, and Tab in its
+        // last cell adds a row to it, not to the outer table. Fails if a nested cell's path is read
+        // as the body's table (TablePath, ShowCell) or if Tab acts on the outer grid.
+        [Test]
+        public static void Tab_walks_a_table_nested_in_a_cell_and_adds_a_row_to_it(Assert assert)
+        {
+            var seat = new Relay("Hello", 1).Seats[0];
+            seat.Select(Sel.Caret(Doc.Body, 6));
+            seat.Execute(Commands.Table(2, 2));
+            var cell = TableGrid.Cell("b/A.1", "A.2", "A.4");
+            seat.Execute(Commands.Retext(cell, "x"));
+            seat.Select(Sel.Caret(cell, seat.Doc.Open(cell).Items.Count));
+            seat.Execute(Commands.Table(1, 2));
+            string nested = null;
+            var items = seat.Doc.Open(cell).Items;
+            for (var i = 0; i < items.Count; i++) if (items[i].Type == TableGrid.Type) nested = cell + "/" + items[i].Id;
+            var grid = TableGrid.Of(seat.Doc, nested, seat.Specs);
+            var stage = new Stage();
+            var surface = stage.Mount(seat);
+
+            Typed(CellAt(surface, grid.Rows[0], grid.Cols[0]), "a");
+            assert.IsTrue(TestDom.Key(Caret(), "Tab", false), "Tab is stopped");
+            assert.Equal(CaretAt(), grid.Rows[0] + "/" + grid.Cols[1] + "@0", "Tab goes to the nested table's next cell");
+            assert.IsTrue(TestDom.Key(Caret(), "Tab", false), "Tab in its last cell is stopped");
+            var after = TableGrid.Of(seat.Doc, nested, seat.Specs);
+            assert.Equal(after.Rows.Count + " " + TableGrid.Of(seat.Doc, "b/A.1", seat.Specs).Rows.Count, "2 2", "it adds a row to the nested table, not the outer one");
+            assert.Equal(CaretAt(), after.Rows[1] + "/" + grid.Cols[0] + "@0", "and goes to its first cell");
+            assert.IsTrue(stage.Fault == null, stage.Fault == null ? "the editor shows its document" : stage.Fault);
+
+            stage.Clear();
+        }
     }
 }

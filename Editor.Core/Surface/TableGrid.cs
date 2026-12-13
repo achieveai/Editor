@@ -50,6 +50,29 @@ namespace Editor.Core.Surface
             return table + "/" + row + "/" + col;
         }
 
+        /// <summary>
+        /// How deep tables nest: a body table is 1, a table in its cell 2. Each level quotes its cells' codes once more
+        /// (so a unit costs twice as much per level), so the readers read a table deeper than this as text, and a
+        /// command or a seat's batch that would put one there is refused.
+        /// </summary>
+        public const int Deepest = 5;
+
+        /// <summary>How many tables hold the flow at path: 0 for the body, 1 for a body table's cell, 2 in a cell of a table in that cell.</summary>
+        public static int Depth(string path)
+        {
+            var depth = 0;
+            for (var slashes = path.Split('/').Length - 4; slashes >= 0; slashes -= 3) depth++;
+            return depth;
+        }
+
+        /// <summary>True when items put in the flow at path would hold a table deeper than <see cref="Deepest"/>.</summary>
+        public static bool TooDeep(string path, Item[] items)
+        {
+            if (Depth(path) < Deepest) return false;
+            for (var i = 0; i < items.Length; i++) if (items[i].Type == Type) return true;
+            return false;
+        }
+
         /// <summary>The grid of the table whose flow is at table. A cell nobody typed in reads as "": no flow is opened.</summary>
         public static TableGrid Of(Doc doc, string table, SpecTable specs)
         {
@@ -206,7 +229,7 @@ namespace Editor.Core.Surface
             var text = "";
             for (var r = 0; r < grid.Rows.Count; r++)
             {
-                for (var c = 0; c < grid.Cols.Count; c++) text += (c > 0 ? "\t" : r > 0 ? "\n" : "") + Code(CellItems(Find(doc, Cell(table, grid.Rows[r], grid.Cols[c])), specs, shows));
+                for (var c = 0; c < grid.Cols.Count; c++) text += (c > 0 ? "\t" : r > 0 ? "\n" : "") + Code(CellItems(doc, Find(doc, Cell(table, grid.Rows[r], grid.Cols[c])), specs, shows));
             }
 
             return text;
@@ -214,12 +237,30 @@ namespace Editor.Core.Surface
 
         /// <summary>
         /// The code of a cell's content in a table's source: its paragraphs as items, each a break
-        /// and then its characters, as one line of JSON runs (Word-style cells, PR #229). A format
-        /// writes a cell from it and reads one into it; an Edit and a paste replay it into the cell.
+        /// and then its characters and objects (each with its source), as one line of JSON runs
+        /// (Word-style cells, PR #229). A format writes a cell from it and reads one into it; an Edit
+        /// and a paste replay it into the cell. An object a format read has no id yet: it is written as "".
         /// </summary>
         public static string Code(List<Item> items)
         {
-            return DocDump.WriteItems(items);
+            var named = items;
+            for (var i = 0; i < items.Count; i++)
+            {
+                if (items[i].Kind != ItemKind.Object || items[i].Id != null) continue;
+                if (named == items) named = new List<Item>(items);
+                named[i] = Item.OfObject("", items[i].Type, items[i].Props, items[i].Text);
+            }
+
+            return DocDump.WriteItems(named);
+        }
+
+        /// <summary>Each cell's <see cref="Code"/> in a table's source, row by row.</summary>
+        public static List<string> Codes(string source)
+        {
+            var codes = new List<string>();
+            var rows = source.Split('\n');
+            for (var r = 0; r < rows.Length; r++) codes.AddRange(rows[r].Split('\t'));
+            return codes;
         }
 
         /// <summary>The items of a cell's <see cref="Code"/>: a break first, always.</summary>
@@ -233,10 +274,11 @@ namespace Editor.Core.Surface
 
         /// <summary>
         /// The items a cell's code holds, from its flow (null for a cell nobody typed in): per
-        /// paragraph that shows, a break with its shape, then its text that shows, each with only the
-        /// props <paramref name="shows"/> lets through. <see cref="CellMap"/> gives where each one is.
+        /// paragraph that shows, a break with its shape, then its text and objects that show, each with
+        /// only the props <paramref name="shows"/> lets through. An object carries its source, a table its
+        /// own grid's and its sizes, as the body's do. <see cref="CellMap"/> gives where each one is.
         /// </summary>
-        public static List<Item> CellItems(Flow cell, SpecTable specs, Func<string, bool> shows)
+        public static List<Item> CellItems(Doc doc, Flow cell, SpecTable specs, Func<string, bool> shows)
         {
             var items = new List<Item>();
             if (cell == null) return new List<Item> { Item.OfBreak(Props.Empty) };
@@ -246,10 +288,26 @@ namespace Editor.Core.Surface
                 var head = ParaText.Head(cell, starts[b], specs);
                 items.Add(Item.OfBreak(Shown(head < 0 ? Props.Empty : cell.Items[head].Props, shows)));
                 var end = ParaText.End(cell, starts[b], specs);
-                for (var i = starts[b] + 1; i < end; i++) if (ParaText.IsText(cell.Items[i], specs)) items.Add(Item.OfChar(cell.Items[i].Text, Shown(cell.Items[i].Props, shows)));
+                for (var i = starts[b] + 1; i < end; i++)
+                {
+                    var item = cell.Items[i];
+                    if (ParaText.IsText(item, specs)) items.Add(Item.OfChar(item.Text, Shown(item.Props, shows)));
+                    else if (ParaText.IsUnit(item, specs)) items.Add(Owned(doc, cell.Path, item, specs, shows));
+                }
             }
 
             return items;
+        }
+
+        // An object of a cell as its code holds it: its source, and a table's sizes in its props, as a format reads them.
+        private static Item Owned(Doc doc, string path, Item item, SpecTable specs, Func<string, bool> shows)
+        {
+            var props = Shown(item.Props, shows);
+            if (item.Type != Type) return Item.OfObject(item.Id, item.Type, props, ParaText.Source(doc, path, item, specs));
+            var table = path + "/" + item.Id;
+            var sizes = Read(Sizes(doc, table, item, specs) ?? "");
+            for (var p = 0; p < sizes.Count; p++) props = props.With(sizes.KeyAt(p), sizes.ValueAt(p));
+            return Item.OfObject(item.Id, item.Type, props, Source(doc, table, specs, shows));
         }
 
         /// <summary>The model offset of each item <see cref="CellItems"/> gives, -1 for the break of a first paragraph whose break is hidden.</summary>
@@ -261,7 +319,7 @@ namespace Editor.Core.Surface
             {
                 map.Add(starts[b]);
                 var end = ParaText.End(cell, starts[b], specs);
-                for (var i = starts[b] + 1; i < end; i++) if (ParaText.IsText(cell.Items[i], specs)) map.Add(i);
+                for (var i = starts[b] + 1; i < end; i++) if (ParaText.IsUnit(cell.Items[i], specs)) map.Add(i);
             }
 
             return map;
@@ -282,12 +340,6 @@ namespace Editor.Core.Surface
             }
 
             return text;
-        }
-
-        /// <summary>True when a cell of the source holds an object: a cell holds text only.</summary>
-        public static bool HoldsObject(string source)
-        {
-            return Ordinal.IndexOf(source, "{\"object\":", 0) >= 0;
         }
 
         /// <summary>The flow at path, or null when nobody made it.</summary>

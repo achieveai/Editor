@@ -9,7 +9,7 @@ namespace Editor.Core.Formats
         /// <summary>The tag in lower case, or "#text" for text and "#comment" for a comment.</summary>
         string Name { get; }
 
-        /// <summary>The text of a "#text" node. Null for an element.</summary>
+        /// <summary>The text of a "#text" or "#comment" node (Word hides its equations' OMML in a comment). Null for an element.</summary>
         string Text { get; }
 
         int Count { get; }

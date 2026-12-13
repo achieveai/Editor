@@ -160,17 +160,25 @@ namespace Editor.Core.Formats
         private static string Quote(string text)
         {
             if (text == null) return "null";
-            var quoted = "\"";
+
+            // Runs of plain units go in whole, and the pieces join once (Chunks): a nested table's code is quoted again
+            // at each level, so on .NET a += per unit would cost the square of its length.
+            var quoted = new Chunks();
+            quoted.Add("\"");
+            var run = 0;
             for (var i = 0; i < text.Length; i++)
             {
                 var code = text[i];
-                var unit = text.Substring(i, 1);
-                if (unit == "\"" || unit == "\\") quoted += "\\" + unit;
-                else if (code < 32) quoted += "\\u00" + Hex.Substring(code >> 4, 1) + Hex.Substring(code & 15, 1);
-                else quoted += unit;
+                if (code != '"' && code != '\\' && code >= 32) continue;
+                quoted.Add(text.Substring(run, i - run));
+                run = i + 1;
+                if (code == '"' || code == '\\') quoted.Add("\\" + text.Substring(i, 1));
+                else quoted.Add("\\u00" + Hex.Substring(code >> 4, 1) + Hex.Substring(code & 15, 1));
             }
 
-            return quoted + "\"";
+            quoted.Add(text.Substring(run));
+            quoted.Add("\"");
+            return quoted.Text;
         }
     }
 }

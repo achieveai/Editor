@@ -1,6 +1,5 @@
 namespace Editor.Control.Dom
 {
-    using System.Runtime.CompilerServices;
     using System.Web.Html;
     using Editor.Core.Formats;
 
@@ -19,7 +18,7 @@ namespace Editor.Control.Dom
 
         public string Name { get { return this.node.NodeName.ToLowerCase(); } }
 
-        public string Text { get { return this.node.NodeType == ElementType.Text ? this.node.NodeValue : null; } }
+        public string Text { get { return this.node.NodeType == ElementType.Text || this.node.NodeType == ElementType.Comment ? this.node.NodeValue : null; } }
 
         public int Count { get { return this.node.ChildNodes.Length; } }
 
@@ -39,7 +38,9 @@ namespace Editor.Control.Dom
             return new DomMarkup(this.node.ChildNodes[index]);
         }
 
-        [Script(@"return new @:DOMParser().parseFromString(html, 'text/html').body;")]
-        private static extern Node Body(string html);
+        private static Node Body(string html)
+        {
+            return new DomParser().ParseFromString(html, "text/html").Body;
+        }
     }
 }

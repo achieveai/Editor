@@ -721,12 +721,12 @@ namespace Editor.Core.NetTests
             room.AllRead("Tw¶o", 8);
             Assert.Equal("splits: bullet; bullet | 2; 2 | 1; 1 | right; right", "splits: " + Shapes());
 
-            // A takes the list off "o" (item 12: the struck items stay in the model); B joins the
-            // two again, and the line keeps the first's shape.
+            // A takes the list off "o" (item 12: the struck items stay in the model), which keeps its level, now a comment
+            // line above it; B joins the two again, and the line keeps the first's shape.
             room.Selects("A", 13, 13);
             room.At("A").Execute(Commands.Block(SpecTable.List, "bullet"));
             Assert.Equal("toggled: bullet; - | 2; 2 | 1; 1 | right; right", "toggled: " + Shapes());
-            Assert.Null(seat.Edit(Markdown.Format, Pairs("Tw\n\n> o", "Two")).Error);
+            Assert.Null(seat.Edit(Markdown.Format, Pairs("Tw\n\n<!-- level: 2 -->\n> o", "Two")).Error);
             room.AllRead("Two", 10);
             Assert.Equal("joins: bullet | 2 | 1 | right", "joins: " + Shapes());
         }
@@ -1016,6 +1016,31 @@ namespace Editor.Core.NetTests
             Assert.Equal(new List<int> { 1 }, seat.Edit(Markdown.Format, Pairs("$x$", "$y$")).Changed);
             Assert.Equal(new List<int> { 1 }, room.At("A").Read(Markdown.Format).Changed);
             Assert.Equal(new List<int> { 1 }, seat.UndoEdit().Changed);
+        }
+
+        // An LLM's view names a picture by its label and never holds its data (Amendment 2): an Edit of the text
+        // around it, and a whole replace with the view, keep the picture; a label no definition gives is refused.
+        // Fails if Read shows base64, if either Edit drops or changes the picture, or if a made-up label is applied.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void An_LLM_view_names_a_picture_by_its_label_and_an_Edit_keeps_its_data()
+        {
+            const string Red = "data:image/png;base64,UkVE";
+            var seat = new Session("L", "user-L", new Doc(), 0, SpecTable.Standard());
+            Assert.Null(seat.Edit(Markdown.Format, Pairs("", "Hello ![p](" + Red + ") world")).Error);
+            var view = seat.Read(Markdown.Format).Text;
+            Assert.DoesNotContain("base64", view);
+
+            Assert.Null(seat.Edit(Markdown.Format, Pairs("world", "there")).Error);
+            var refused = seat.Edit(Markdown.Format, Pairs("Hello", "Hello ![x][img-0000]"));
+            Assert.Equal(EditResult.NotKept, refused.Error);
+            Assert.Contains(Markdown.ImageReference, refused.Lost);
+            Assert.Null(seat.Edit(Markdown.Format, Pairs("", seat.Read(Markdown.Format).Text + "\n\nmore")).Error);
+
+            var srcs = "";
+            foreach (var item in seat.Doc.Open(Doc.Body).Items) if (item.Type == Markdown.Image) srcs += item.Props.Get("src") + ";";
+            Assert.Equal(Red + ";", srcs);
+            Assert.EndsWith(" there\n\nmore", seat.Read(Markdown.Format).Text);
         }
 
         private static List<FindReplace> Pairs(params string[] findThenReplace)

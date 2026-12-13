@@ -100,6 +100,170 @@ namespace Editor.Core.NetTests
             Assert.Null(Commands.InputRule(note, Sel.Caret(Doc.Body, 4), Specs));
         }
 
+        // Typed list markers as Word reads them: a first marker of any counter (1 a A i I, "." or ")") starts that list, and a
+        // later one goes on from the paragraph above only when that is the same list. Fails if a counter or suffix is
+        // dropped or swapped, if "2. " starts a list on its own, joins a list of another suffix or a bullet, or if "v. "
+        // after a roman list is read as a letter.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_typed_first_marker_starts_its_list_and_a_later_one_goes_on_from_the_same_list_above()
+        {
+            foreach (var row in new[] { "1. |number", "1) |1)", "a. |a.", "a) |a)", "A. |A.", "i. |i.", "I) |I)" })
+            {
+                var cut = row.IndexOf("|");
+                Assert.Equal(row.Substring(cut + 1), ListAfter(null, row.Substring(0, cut)));
+            }
+
+            Assert.Equal("number", ListAfter("number", "2. "));
+            Assert.Equal("number", ListAfter("number", "12. "));
+            Assert.Equal("a)", ListAfter("a)", "c) "));
+            Assert.Equal("i.", ListAfter("i.", "iv. "));
+            Assert.Equal("i.", ListAfter("i.", "v. "));
+            Assert.Equal("a.", ListAfter("a.", "v. "));
+            foreach (var row in new[] { "|2. ", "number|2) ", "bullet|2. ", "|v. ", "|ab. ", "|1 ", "a.|B. " })
+            {
+                var cut = row.IndexOf("|");
+                var above = cut == 0 ? null : row.Substring(0, cut);
+                Assert.True(ListAfter(above, row.Substring(cut + 1)) == null, "\"" + row + "\" makes no list");
+            }
+        }
+
+        // Backspace at the start of a list item's text, as in Word: first the list goes (the level stays), then a level
+        // out, then the paragraphs join. Fails if Backspace joins at once, drops the level with the list, or never joins.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void Backspace_at_a_list_items_start_takes_the_list_off_then_a_level_out_then_joins()
+        {
+            var doc = TwoParagraphs("Item");
+            new SetOp(Doc.Body, 6, 11, SpecTable.List, "bullet").Apply(doc, Specs, null);
+            new SetOp(Doc.Body, 6, 11, SpecTable.Level, SpecTable.LevelValue(2)).Apply(doc, Specs, null);
+            var seat = new Session("A", "user-A", doc, 0, Specs);
+            seat.Select(Sel.Caret(Doc.Body, 7));
+            var flow = seat.Doc.Open(Doc.Body);
+
+            seat.Execute(Commands.Backspace);
+            Assert.Null(flow.Items[6].Props.Get(SpecTable.List));
+            Assert.Equal(SpecTable.LevelValue(2), flow.Items[6].Props.Get(SpecTable.Level));
+            Assert.Equal("Item", ParaText.Text(flow, 6, Specs));
+
+            seat.Execute(Commands.Backspace);
+            Assert.Null(flow.Items[6].Props.Get(SpecTable.Level));
+            Assert.Equal("Item", ParaText.Text(flow, 6, Specs));
+
+            seat.Execute(Commands.Backspace);
+            Assert.Equal("AboveItem", ParaText.Text(flow, 0, Specs));
+        }
+
+        // Gautam 2026-12-11, "it's not easy to change numbering style of nested list": the list menu on one item sets its
+        // whole level in that list, as Word does; other levels keep theirs, and No list takes only the selection off.
+        // Fails if the menu sets only the caret's item, crosses into other levels, or clears the whole list.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void The_list_menu_sets_the_numbering_of_the_items_level_across_its_list()
+        {
+            var seat = Listed("number:1", "a.:2", "a.:2", "number:1", "a.:2", ":1", "a.:2");
+            seat.Select(Sel.Caret(Doc.Body, 5));
+            seat.Execute(Commands.ListStyle("i)"));
+            Assert.Equal("number i) i) number i) - a.", Lists(seat));
+
+            seat.Select(Sel.Caret(Doc.Body, 1));
+            seat.Execute(Commands.ListStyle("bullet"));
+            Assert.Equal("bullet i) i) bullet i) - a.", Lists(seat));
+
+            seat.Select(Sel.Caret(Doc.Body, 5));
+            seat.Execute(Commands.ListStyle(null));
+            Assert.Equal("bullet i) - bullet i) - a.", Lists(seat));
+        }
+
+        // Tab on a numbered item takes its new level's numbering, as in Word: the item before it at that level, else the
+        // level's default (1. a. i.) when it had its old level's default. Shift+Tab the same way back. A style the user
+        // chose stays when no item above shows the level. Fails if Tab leaves "1." at level 2, ignores a sibling's style,
+        // or overrides a chosen style with the default.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void Tab_on_a_numbered_item_takes_the_numbering_of_its_new_level()
+        {
+            var seat = Listed("number:1", "number:1", "number:1", "A):1");
+            seat.Select(Sel.Caret(Doc.Body, 3));
+            seat.Execute(Commands.Indent(1));
+            Assert.Equal("number a. number A)", Lists(seat));
+
+            seat.Execute(Commands.Indent(1));
+            Assert.Equal("number i. number A)", Lists(seat));
+
+            seat.Select(Sel.Caret(Doc.Body, 5));
+            seat.Execute(Commands.Indent(1));
+            Assert.Equal("number i. a. A)", Lists(seat));
+
+            seat.Select(Sel.Caret(Doc.Body, 3));
+            seat.Execute(Commands.Indent(-1));
+            seat.Execute(Commands.Indent(-1));
+            Assert.Equal("number number a. A)", Lists(seat));
+
+            seat.Select(Sel.Caret(Doc.Body, 7));
+            seat.Execute(Commands.Indent(1));
+            Assert.Equal("number number a. a.", Lists(seat));
+        }
+
+        // A seat on one-letter paragraphs, each "list:level" (an empty list for none): paragraph k's break at 2k, its
+        // letter at 2k + 1.
+        private static Session Listed(params string[] shapes)
+        {
+            var doc = new Doc();
+            for (var k = 0; k < shapes.Length; k++)
+            {
+                if (k > 0) new InsertOp(Doc.Body, 2 * k, new[] { Item.OfBreak(Props.Empty) }).Apply(doc, Specs, null);
+                new InsertOp(Doc.Body, 2 * k + 1, Item.Chars(((char)('A' + k)).ToString(), Props.Empty)).Apply(doc, Specs, null);
+            }
+
+            for (var k = 0; k < shapes.Length; k++)
+            {
+                var cut = shapes[k].IndexOf(":");
+                var list = shapes[k].Substring(0, cut);
+                if (list.Length > 0) new SetOp(Doc.Body, 2 * k, 2 * k + 2, SpecTable.List, list).Apply(doc, Specs, null);
+                var level = int.Parse(shapes[k].Substring(cut + 1));
+                if (level > 1) new SetOp(Doc.Body, 2 * k, 2 * k + 2, SpecTable.Level, SpecTable.LevelValue(level)).Apply(doc, Specs, null);
+            }
+
+            return new Session("A", "user-A", doc, 0, Specs);
+        }
+
+        // Each paragraph's list, "-" for none, by spaces.
+        private static string Lists(Session seat)
+        {
+            var flow = seat.Doc.Open(Doc.Body);
+            var starts = ParaText.Starts(flow, Specs);
+            var lists = new System.Collections.Generic.List<string>();
+            foreach (var start in starts) lists.Add(flow.Items[ParaText.Head(flow, start, Specs)].Props.Get(SpecTable.List) ?? "-");
+            return string.Join(" ", lists);
+        }
+
+        // A paragraph "Above" (items 1-5, break 0) and one of text (break 6, its text from 7).
+        private static Doc TwoParagraphs(string text)
+        {
+            var doc = new Doc();
+            new InsertOp(Doc.Body, 1, Item.Chars("Above", Props.Empty)).Apply(doc, Specs, null);
+            new InsertOp(Doc.Body, 6, new[] { Item.OfBreak(Props.Empty) }).Apply(doc, Specs, null);
+            new InsertOp(Doc.Body, 7, Item.Chars(text, Props.Empty)).Apply(doc, Specs, null);
+            return doc;
+        }
+
+        // The second paragraph's list once typed + "X" there ran its rule, with "Above" a list of above (or none). Null when
+        // no rule applies.
+        private static string ListAfter(string above, string typed)
+        {
+            var doc = TwoParagraphs(typed + "X");
+            if (above != null) new SetOp(Doc.Body, 0, 6, SpecTable.List, above).Apply(doc, Specs, null);
+            var seat = new Session("A", "user-A", doc, 0, Specs);
+            seat.Select(Sel.Caret(Doc.Body, 7 + typed.Length));
+            var rule = Commands.InputRule(seat.Doc, seat.Selection, seat.Specs);
+            if (rule == null) return null;
+            seat.Execute(rule);
+            var flow = seat.Doc.Open(Doc.Body);
+            Assert.Equal("X", ParaText.Text(flow, 6, Specs));
+            return flow.Items[6].Props.Get(SpecTable.List);
+        }
+
         // The body as Markdown once the rule of typed + "X", with the caret after typed, has run
         // in a first paragraph of this shape. The rule must be one undo step that gives back the
         // text as it was.

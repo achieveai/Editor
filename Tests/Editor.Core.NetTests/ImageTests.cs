@@ -3,6 +3,7 @@ namespace Editor.Core.NetTests
     using Editor.Core.Commands;
     using Editor.Core.Model;
     using Editor.Core.Specs;
+    using Editor.Core.Sync;
     using Xunit;
 
     // One rule, SpecTable.SafeImage, for an image's src.
@@ -42,8 +43,9 @@ namespace Editor.Core.NetTests
         }
 
         // The rule's other side, at its edges: what the rule keeps. Fails if SafeImage refuses "..",
-        // "%" or "_" in a path, or a data URL of exactly 32,768 units, or keeps one of 32,769 units,
-        // an SVG data URL (it can hold script) or a payload that is not base64.
+        // "%" or "_" in a path, or a data URL of exactly 32,768 units (the product's cap), or keeps one of 32,769 units,
+        // an SVG data URL (it can hold script) or a payload that is not base64; or if the playground's cap (512 KiB) is
+        // not that host's edge.
         [Fact]
         [Trait("Priority", "P1")]
         public void Safe_image_keeps_relative_paths_and_small_base64_pictures_only()
@@ -57,6 +59,38 @@ namespace Editor.Core.NetTests
             Assert.False(SpecTable.SafeImage("data:image/svg+xml;base64,PHN2Zz4="));
             Assert.False(SpecTable.SafeImage(Png + "AA!A"));
             Assert.False(SpecTable.SafeImage(""));
+            Assert.True(SpecTable.SafeImage(Png + new string('A', 524288 - Png.Length), SpecTable.PictureUnits));
+            Assert.False(SpecTable.SafeImage(Png + new string('A', 524289 - Png.Length), SpecTable.PictureUnits));
+        }
+
+        // Markdown names a data picture by a label, and its data goes in one definition of the resources block, so a
+        // view never shows base64 (Amendment 2). Fails if the text holds the data, if a picture used twice gets two
+        // definitions, if the definitions are not sorted, if the text with its resources does not read back as the same
+        // pictures, or if the text alone reads a picture without saying "image reference".
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_data_picture_writes_as_a_label_and_one_definition_and_reads_back_with_its_data()
+        {
+            const string Red = "data:image/png;base64,UkVE";
+            const string Blue = "data:image/png;base64,QkxVRQ==";
+            var seat = new Session("A", "user-A", new Doc(), 0, SpecTable.Standard());
+            Assert.Null(seat.Edit(Formats.Markdown.Format, new System.Collections.Generic.List<Formats.FindReplace> { new Formats.FindReplace("", "a ![x](" + Red + ") b ![y](" + Red + ")\n\n![z](" + Blue + ")") }).Error);
+
+            var written = Formats.Markdown.Write(seat.Doc.Open(Doc.Body), seat.Specs, seat.Doc);
+            var lines = written.Resources.Split('\n');
+            Assert.DoesNotContain("base64", written.Text);
+            Assert.Equal(3, lines.Length);
+            Assert.Equal("<!-- resources -->", lines[0]);
+            Assert.True(string.CompareOrdinal(lines[1], lines[2]) < 0);
+            var red = lines[1].EndsWith(Red, System.StringComparison.Ordinal) ? lines[1] : lines[2];
+            Assert.Equal("a ![x]" + red.Substring(0, red.IndexOf(']') + 1) + " b ![y]" + red.Substring(0, red.IndexOf(']') + 1), written.Text.Substring(0, written.Text.IndexOf('\n')));
+
+            var back = Formats.Markdown.Read(Formats.Markdown.WithResources(written.Text, written.Resources));
+            Assert.Empty(back.Losses);
+            var srcs = new System.Collections.Generic.List<string>();
+            foreach (var item in back.Items) if (item.Type == "image") srcs.Add(item.Props.Get("src"));
+            Assert.Equal(new[] { Red, Red, Blue }, srcs);
+            Assert.Contains("image reference", Formats.Markdown.Read(written.Text).Losses);
         }
 
         // The popover's prop boxes at the command (step 3): an alt typed in is one Set over the

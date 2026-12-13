@@ -1,38 +1,141 @@
 namespace Editor.Control.Dom
 {
     using System;
-    using System.Runtime.CompilerServices;
+    using System.Threading;
     using System.Web.Html;
+    using System.Web.Html.Graphics;
 
-    /// <summary>One-line shims for what NScript's DOM bindings lack.</summary>
+    /// <summary>What NScript's DOM bindings lack, through the typed views of <c>DomNative</c>: no JavaScript of our own.</summary>
     public static class DomShims
     {
-        [Script(@"return window.getSelection();")]
-        public static extern DomSelection Selection();
+        public static DomSelection Selection()
+        {
+            return DomWindow.GetSelection();
+        }
 
-        [Script(@"return evt;")]
-        public static extern DomInputEvent Input(ElementEvent evt);
+        public static DomInputEvent Input(ElementEvent evt)
+        {
+            return (DomInputEvent)(object)evt;
+        }
 
-        [Script(@"return evt;")]
-        public static extern DomClipboardEvent Clipboard(ElementEvent evt);
+        public static DomClipboardEvent Clipboard(ElementEvent evt)
+        {
+            return (DomClipboardEvent)(object)evt;
+        }
 
-        [Script(@"return el;")]
-        public static extern DomTextArea TextArea(TextAreaElement el);
+        public static DomTextArea TextArea(TextAreaElement el)
+        {
+            return (DomTextArea)(object)el;
+        }
 
         /// <summary>Focuses the element where it is: a contenteditable focused by focus() scrolls to its caret.</summary>
-        [Script(@"el.focus({ preventScroll: true });")]
-        public static extern void FocusStill(Element el);
+        public static void FocusStill(Element el)
+        {
+            ((DomElement)(object)el).Focus(new DomFocusOptions { PreventScroll = true });
+        }
 
         /// <summary>The element a focus or blur event's focus goes to, or comes from; null for none.</summary>
-        [Script(@"return evt.relatedTarget;")]
-        public static extern Element RelatedTarget(ElementEvent evt);
+        public static Element RelatedTarget(ElementEvent evt)
+        {
+            return ((DomEvent)(object)evt).RelatedTarget;
+        }
 
-        [Script(@"return el.getBoundingClientRect();")]
-        public static extern DomRect Rect(Element el);
+        /// <summary>The canvas as a data: URL of the type at the quality, a raw number: CanvasElement.GetDataUrl boxes it, and the canvas ignores a box.</summary>
+        public static string DataUrl(CanvasElement el, string type, double quality)
+        {
+            return ((DomCanvas)(object)el).ToDataURL(type, quality);
+        }
+
+        /// <summary>The canvas's pixels, four bytes each (red, green, blue, alpha).</summary>
+        public static NativeArray<int> Pixels(CanvasElement el)
+        {
+            return ((CanvasContext2D)el.GetContext("2d")).GetImageData(0, 0, el.Width, el.Height).Data.ToSpecific<int>();
+        }
+
+        public static DomRect Rect(Element el)
+        {
+            return ((DomElement)(object)el).GetBoundingClientRect();
+        }
+
+        /// <summary>True when the element's content is wider than the element, read now (NScript's own reads are batched).</summary>
+        public static bool Overflows(Element el)
+        {
+            var element = (DomElement)(object)el;
+            return element.ScrollWidth > element.ClientWidth + 1;
+        }
+
+        public static double Width(Element el)
+        {
+            return ((DomElement)(object)el).ClientWidth;
+        }
+
+        public static double ViewWidth()
+        {
+            return Window.Instance.InnerWidth;
+        }
+
+        /// <summary>Runs the browser's cut or copy, which fires that event on the focused editor; false when the browser refuses.</summary>
+        public static bool Exec(string name)
+        {
+            return Window.Instance.Document.ExecCommand(name, false, null);
+        }
+
+        /// <summary>
+        /// Reads the clipboard's html and plain text (either null when missing), then calls done; both null when
+        /// the browser has no clipboard reading or the person refuses it.
+        /// </summary>
+        public static async void ReadClipboard(Action<string, string> done)
+        {
+            string html = null;
+            string text = null;
+            try
+            {
+                var items = await DomWindow.Navigator.Clipboard.Read();
+                if (items.Length > 0)
+                {
+                    html = await ClipboardText(items[0], "text/html");
+                    text = await ClipboardText(items[0], "text/plain");
+                }
+            }
+            catch (Exception)
+            {
+                html = null;
+                text = null;
+            }
+
+            done(html, text);
+        }
+
+        // A clipboard item's data of a type as text, or null when the item holds no such type.
+        private static async Task<string> ClipboardText(DomClipboardItem item, string type)
+        {
+            var types = item.Types;
+            for (var i = 0; i < types.Length; i++)
+            {
+                if (types[i] == type) return await (await item.Data(type)).Text();
+            }
+
+            return null;
+        }
+
+        /// <summary>Calls changed when the element's size changes; give what it returns to <see cref="Unobserve"/>.</summary>
+        public static object ObserveSize(Element el, Action changed)
+        {
+            var observer = new DomResizeObserver(changed);
+            observer.Observe(el);
+            return observer;
+        }
+
+        public static void Unobserve(object observer)
+        {
+            if (observer != null) ((DomResizeObserver)observer).Disconnect();
+        }
 
         /// <summary>True for a key pressed during an IME composition: the key is the IME's (Chromium also sends keyCode 229).</summary>
-        [Script(@"return evt.isComposing || evt.keyCode === 229;")]
-        public static extern bool Composing(ElementEvent evt);
+        public static bool Composing(ElementEvent evt)
+        {
+            return ((DomEvent)(object)evt).IsComposing || evt.KeyCode == 229;
+        }
 
         /// <summary>
         /// The first element under root that matches the selector and whose attribute holds

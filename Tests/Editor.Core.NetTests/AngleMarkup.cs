@@ -21,7 +21,7 @@ namespace Editor.Core.NetTests
 
         public string Name => this.node.NodeName.ToLowerInvariant();
 
-        public string Text => this.node.NodeType == NodeType.Text ? this.node.TextContent : null;
+        public string Text => this.node.NodeType == NodeType.Text || this.node.NodeType == NodeType.Comment ? this.node.TextContent : null;
 
         public int Count => this.node.ChildNodes.Length;
 

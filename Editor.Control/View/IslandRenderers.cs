@@ -2,8 +2,8 @@ namespace Editor.Control.View
 {
     using System;
     using System.Collections.Generic;
-    using System.Runtime.CompilerServices;
     using System.Web.Html;
+    using Editor.Control.Dom;
     using Editor.Core.Model;
     using Sunlight.Framework;
 
@@ -77,7 +77,10 @@ namespace Editor.Control.View
             root.AppendChild(Window.Instance.Document.CreateElement("slot"));
         }
 
-        [Script(@"return host.shadowRoot || host.attachShadow({ mode: 'open' });")]
-        private static extern Element Shadow(Element host);
+        private static Element Shadow(Element host)
+        {
+            var element = (DomElement)(object)host;
+            return element.ShadowRoot ?? element.AttachShadow(new DomShadowInit { Mode = "open" });
+        }
     }
 }

@@ -154,8 +154,9 @@ namespace Editor.Core.Formats
         /// </summary>
         public static EditResult Plan(Flow view, SpecTable specs, Ids ids, List<FindReplace> pairs, ITextFormat format, Doc doc)
         {
+            // A picture's data stays out of the text: the view's resources go with each read of it.
             var written = format.Write(view, specs, doc);
-            var back = format.Read(written.Text).Items;
+            var back = format.Read(Markdown.WithResources(written.Text, written.Resources)).Items;
 
             // A file reads a block's trailing spaces as layout, and a seat may be typing them:
             // they leave the content and the map, so they read back and Replay leaves them be.
@@ -199,7 +200,7 @@ namespace Editor.Core.Formats
             // (not_kept), unless the first text gave it too. It is named by the first pair whose
             // text has it.
             var reads = new List<Parsed>();
-            for (var p = 0; p < texts.Count; p++) reads.Add(format.Read(texts[p]));
+            for (var p = 0; p < texts.Count; p++) reads.Add(format.Read(Markdown.WithResources(texts[p], written.Resources)));
             var lost = new List<string>();
             var losses = reads[texts.Count - 1].Losses;
             for (var i = 0; i < losses.Count; i++) if (!reads[0].Losses.Contains(losses[i])) lost.Add(losses[i]);
@@ -243,7 +244,7 @@ namespace Editor.Core.Formats
             // view takes each pair's ops, so the next pair reads its look where this one left it.
             // A first run, with ids of no seat, refuses a pair that puts a table that was alone in
             // its paragraph beside anything else (s6 step 1 ruling), before any op or id is made.
-            var crowded = Crowded(view, specs);
+            var crowded = Crowded(doc, view, specs);
             var ops = new List<Op>();
             for (var run = 0; run < 2; run++)
             {
@@ -258,25 +259,31 @@ namespace Editor.Core.Formats
                     var made = ops.Count;
                     Reconcile.Replay(flow, map, reads[p - 1].Items, reads[p].Items, specs, trial, ops, format.Shows, copy);
                     for (var o = made; o < ops.Count; o++) ops[o].Apply(copy, specs, null);
-                    if (!Within(Crowded(flow, specs), crowded)) return new EditResult(EditResult.TableShape, p, "", new List<int>(), new List<int>(), new List<int>(), new List<string>(), new List<string> { Alone }, new List<Op>());
+                    if (!Within(Crowded(copy, flow, specs), crowded)) return new EditResult(EditResult.TableShape, p, "", new List<int>(), new List<int>(), new List<int>(), new List<string>(), new List<string> { Alone }, new List<Op>());
                 }
             }
 
             return new EditResult(null, 0, "", new List<int>(), new List<int>(), new List<int>(), new List<string>(), new List<string>(), ops);
         }
 
-        // The ids of the tables that show in a paragraph with anything else that shows. Ids, not a
-        // count: a pair that crowds a table that was alone is refused even after an earlier pair
-        // left another one alone.
-        private static List<string> Crowded(Flow flow, SpecTable specs)
+        // The ids of the tables that show in a paragraph with anything else that shows, in the view
+        // and in every flow of the document: a table stands in the body or in a cell, at any depth.
+        // Ids, not a count: a pair that crowds a table that was alone is refused even after an
+        // earlier pair left another one alone. No document: the view only.
+        private static List<string> Crowded(Doc doc, Flow view, SpecTable specs)
         {
             var crowded = new List<string>();
-            var starts = ParaText.Starts(flow, specs);
-            for (var b = 0; b < starts.Count; b++)
+            var flows = new List<Flow> { view };
+            for (var f = 0; doc != null && f < doc.Flows.Count; f++) if (doc.Flows[f].Path != view.Path) flows.Add(doc.Flows[f]);
+            foreach (var flow in flows)
             {
-                var end = ParaText.End(flow, starts[b], specs);
-                var more = ParaText.Text(flow, starts[b], specs).Length > 1;
-                for (var i = starts[b] + 1; more && i < end; i++) if (flow.Items[i].Type == TableGrid.Type && !specs.IsHidden(flow.Items[i].Props)) crowded.Add(flow.Items[i].Id);
+                var starts = ParaText.Starts(flow, specs);
+                for (var b = 0; b < starts.Count; b++)
+                {
+                    var end = ParaText.End(flow, starts[b], specs);
+                    var more = ParaText.Text(flow, starts[b], specs).Length > 1;
+                    for (var i = starts[b] + 1; more && i < end; i++) if (flow.Items[i].Type == TableGrid.Type && !specs.IsHidden(flow.Items[i].Props)) crowded.Add(flow.Items[i].Id);
+                }
             }
 
             return crowded;
@@ -301,7 +308,24 @@ namespace Editor.Core.Formats
                 var was = written[n++];
                 var table = was.Type == TableGrid.Type && items[i].Type == TableGrid.Type && items[i].Text != null && was.Text != null;
                 if (items[i].Type != was.Type || (table ? TableGrid.Text(items[i].Text) != TableGrid.Text(was.Text) : items[i].Text != was.Text)) return false;
+                if (table && !SameCells(items[i].Text, was.Text, format)) return false;
                 foreach (var key in new[] { "src", "alt", "width" }) if (format.Shows(key) && items[i].Props.Get(key) != was.Props.Get(key)) return false;
+            }
+
+            return true;
+        }
+
+        // The objects of each cell of a table against those of the written one's, as Same matches the
+        // body's: a nested table's cells too, at any depth. Same text (TableGrid.Text), so the same grid.
+        private static bool SameCells(string source, string written, ITextFormat format)
+        {
+            var cells = TableGrid.Codes(source);
+            var was = TableGrid.Codes(written);
+            for (var c = 0; c < cells.Count; c++)
+            {
+                var objects = new List<Item>();
+                foreach (var item in TableGrid.Items(was[c])) if (item.Kind == ItemKind.Object) objects.Add(item);
+                if (!Same(TableGrid.Items(cells[c]), objects, format)) return false;
             }
 
             return true;

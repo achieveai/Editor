@@ -401,21 +401,23 @@ namespace Editor.Tests.Shared
             seat.Edit(Markdown.Format, pairs);
         }
 
-        // The flow a random object of the body owns, so an edit there meets a hide over the
-        // object (the cross-flow meet). Unowned while the body has no object. For a table, two
-        // times in three one of its cells, by any row and column it holds, hidden ones too, so
-        // typing meets a delete of a row, a column or the table (s6-arch step 5).
+        // The flow a random object of the body or of a cell, at any depth, owns, so an edit there
+        // meets a hide over the object (the cross-flow meet). Unowned while there is no object. For
+        // a table, two times in three one of its cells, by any row and column it holds, hidden ones
+        // too, so typing meets a delete of a row, a column or the table (s6-arch step 5).
         private static string Owned(Doc doc, Rng rng)
         {
-            var items = doc.Open(Doc.Body).Items;
+            doc.Open(Doc.Body);
             var objects = new List<string>();
-            for (var i = 0; i < items.Count; i++)
+            for (var f = 0; f < doc.Flows.Count; f++)
             {
-                if (items[i].Kind == ItemKind.Object) objects.Add(items[i].Id);
+                var items = doc.Flows[f].Items;
+                var holder = doc.Flows[f].Path == Doc.Body || TableOf(doc, Up(doc.Flows[f].Path, 2));
+                for (var i = 0; holder && i < items.Count; i++) if (items[i].Kind == ItemKind.Object) objects.Add(doc.Flows[f].Path + "/" + items[i].Id);
             }
 
             if (objects.Count == 0) return Unowned;
-            var path = Doc.Body + "/" + objects[rng.Next(objects.Count)];
+            var path = objects[rng.Next(objects.Count)];
             var rows = new List<string>();
             var cols = new List<string>();
             Flow flow = null;
@@ -460,9 +462,9 @@ namespace Editor.Tests.Shared
         }
 
         // One time in eight in the body, a move of whole paragraphs, where there is room for one.
-        // Else an Insert of text, a break or an object: in the body one time in four a table with
-        // a row and a column, in a table's flow a row or a column, in a cell text only (a cell is
-        // plain text). Or a Set that hides a range or changes its
+        // Else an Insert of text, a break or an object: in the body or a cell one time in four a
+        // table with a row and a column (a cell holds what the body holds), in a table's flow a row
+        // or a column; no break in a cell. Or a Set that hides a range or changes its
         // bold, one time in four as text typed over the range: an Insert, then the Set on what
         // followed it; in a table's flow the bold-off Set is a merge or split instead (Span). Every place is random from item floor on: with floor 0, the one ahead of a
         // flow's first break too. A flow with no item from floor on gets an Insert.
@@ -476,11 +478,11 @@ namespace Editor.Tests.Shared
             if (kind < 5 || count <= floor)
             {
                 var roll = rng.Next(8);
-                var cell = path.Split('/').Length == 4;
+                var cell = TableOf(doc, Up(path, 2));
                 var table = TableOf(doc, path);
                 var items = roll == 0 && !cell ? new[] { Item.OfBreak(Props.Empty) }
                     : roll == 1 && table ? new[] { Item.OfObject("o" + ids.Next(), rng.Next(2) == 0 ? TableGrid.Row : TableGrid.Col, Props.Empty) }
-                    : roll == 1 && !cell ? new[] { Item.OfObject("o" + ids.Next(), path == Doc.Body && rng.Next(4) == 0 ? TableGrid.Type : "eq", Props.Empty) }
+                    : roll == 1 ? new[] { Item.OfObject("o" + ids.Next(), (path == Doc.Body || cell) && rng.Next(4) == 0 ? TableGrid.Type : "eq", Props.Empty) }
                     : Item.Chars(letter + (roll > 5 ? "!" : ""), roll == 7 ? Props.Empty.With(SpecTable.Bold, SpecTable.On) : Props.Empty);
                 ops.Add(new InsertOp(path, floor + rng.Next(count + 1 - floor), items));
                 if (items[0].Type != TableGrid.Type) return ops;
@@ -516,12 +518,23 @@ namespace Editor.Tests.Shared
             return ops;
         }
 
-        // True when path is the flow a table of the body owns.
+        // True when path is the flow a table owns, in the body or a cell at any depth.
         private static bool TableOf(Doc doc, string path)
         {
-            var items = doc.Open(Doc.Body).Items;
-            for (var i = 0; i < items.Count; i++) if (items[i].Kind == ItemKind.Object && Doc.Body + "/" + items[i].Id == path) return items[i].Type == TableGrid.Type;
+            for (var f = 0; path != null && f < doc.Flows.Count; f++)
+            {
+                var items = doc.Flows[f].Items;
+                for (var i = 0; i < items.Count; i++) if (items[i].Kind == ItemKind.Object && doc.Flows[f].Path + "/" + items[i].Id == path) return items[i].Type == TableGrid.Type;
+            }
+
             return false;
+        }
+
+        // The path n segments up (a cell's table is two up: table/row/col); null past the top.
+        private static string Up(string path, int n)
+        {
+            for (; n > 0 && path != null; n--) path = path.LastIndexOf('/') < 0 ? null : path.Substring(0, path.LastIndexOf('/'));
+            return path;
         }
 
         // A move of whole paragraphs (s3-arch A4): from a break, hidden or not, to the break one

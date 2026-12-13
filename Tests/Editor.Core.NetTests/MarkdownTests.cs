@@ -370,8 +370,8 @@ namespace Editor.Core.NetTests
         // (Goldens.CheckObjects), and the ops an Edit of another block makes: none in a flow an
         // object owns, so a left-out object stays as it was. An Edit of an equation's $x$ to $y$
         // makes ops only in the equation's flow. Fails if the left-out object rule, the $ escape rule, the fence,
-        // the image form or a loss line changes, if the reader keeps an unsafe src or reads $$x$$
-        // or $5 as an equation, if a read object's source or props differ, or if an Edit touches
+        // the image form or a loss line changes, if the reader keeps an unsafe src, reads $5 or an
+        // inline $$x$$ as an equation or $$x$$ on a line of its own as anything but a Display one, if a read object's source or props differ, or if an Edit touches
         // an object it did not change.
         [Fact]
         [Trait("Priority", "P1")]
@@ -482,6 +482,67 @@ namespace Editor.Core.NetTests
             Assert.Equal(DocDump.Write(doc), DocDump.Write(Goldens.Rebuild(html.Read(markup).Items, Specs)));
 
             Assert.Equal("list=a.:p|list=I.:q|list=number:r", Shown(html.Read("<ol type=\"a\"><li>p</li></ol><ol style=\"list-style-type: upper-roman\"><li>q</li></ol><ol><li>r</li></ol>").Items));
+        }
+
+        // The styles gallery's Title and Subtitle: heading values Markdown writes as a # and a ## heading with a style
+        // comment at the line's end (before a list's), and HTML as an h1 and a p of class title and subtitle; HTML reads
+        // Word's MsoTitle and MsoSubtitle too. Heading 4 to 6 are #### to ######. A style comment on the other level, or
+        // on a paragraph, stays text.
+        // Fails if a title or subtitle is dropped or misread by either format, or if a comment that does not fit is read.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void Title_and_subtitle_write_and_read_back_in_Markdown_and_HTML()
+        {
+            var doc = new Doc();
+            new SetOp(Doc.Body, 0, 1, SpecTable.Heading, SpecTable.Title).Apply(doc, Specs, null);
+            new InsertOp(Doc.Body, 1, Item.Chars("Report", Props.Empty)).Apply(doc, Specs, null);
+            Add(doc, Props.Empty.With(SpecTable.Heading, SpecTable.Subtitle), "Q3", Props.Empty);
+            Add(doc, Props.Empty.With(SpecTable.Heading, SpecTable.Title).With(SpecTable.List, "square"), "item", Props.Empty);
+            Add(doc, Props.Empty.With(SpecTable.Heading, "5"), "small", Props.Empty);
+
+            var text = "# Report <!-- style: title -->\n\n## Q3 <!-- style: subtitle -->\n\n- # item <!-- style: title --> <!-- list: square -->\n\n##### small";
+            var written = Markdown.Write(doc.Open(Doc.Body), Specs);
+            Assert.Equal(text, written.Text);
+            Assert.Equal(DocDump.Write(doc), DocDump.Write(Goldens.Rebuild(Markdown.Read(text).Items, Specs)));
+
+            var html = new Html(AngleMarkup.Parse, Specs);
+            var markup = html.Write(doc.Open(Doc.Body), Specs, doc).Text;
+            Assert.StartsWith("<h1 class=\"title\">Report</h1>\n<p class=\"subtitle\">Q3</p>", markup);
+            Assert.Equal(DocDump.Write(doc), DocDump.Write(Goldens.Rebuild(html.Read(markup).Items, Specs)));
+            Assert.Equal("heading=title:a|heading=subtitle:b", Shown(html.Read("<p class=MsoTitle>a</p><p class=MsoSubtitle>b</p>").Items));
+
+            Assert.Equal("heading=2:a <!-- style: title -->", Shown(Markdown.Read("## a <!-- style: title -->").Items));
+            Assert.Equal(":b <!-- style: title -->", Shown(Markdown.Read("b <!-- style: title -->").Items));
+        }
+
+        // Word's Bullet Library: a bullet style but the default is a "- " item with its style in a comment, as a
+        // numbered style Markdown lacks; HTML is a ul with its data-list (and list-style-type for circle and
+        // square). A bullet style comment on a numbered item, or a numbered one on a bullet, stays text.
+        // Fails if a bullet style is dropped or misread by either format, written as a numbered item, or if a
+        // comment is written for the default bullet.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void Bullet_styles_write_and_read_back_in_Markdown_and_HTML()
+        {
+            var doc = new Doc();
+            new SetOp(Doc.Body, 0, 1, SpecTable.List, "square").Apply(doc, Specs, null);
+            new InsertOp(Doc.Body, 1, Item.Chars("x", Props.Empty)).Apply(doc, Specs, null);
+            Add(doc, Props.Empty.With(SpecTable.List, "check").With(SpecTable.Level, "2"), "y", Props.Empty);
+            Add(doc, Props.Empty.With(SpecTable.List, "bullet"), "z", Props.Empty);
+
+            var text = "- x <!-- list: square -->\n\n  - y <!-- list: check -->\n\n- z";
+            var written = Markdown.Write(doc.Open(Doc.Body), Specs);
+            Assert.Equal(text, written.Text);
+            Assert.Equal(DocDump.Write(doc), DocDump.Write(Goldens.Rebuild(Markdown.Read(text).Items, Specs)));
+
+            var html = new Html(AngleMarkup.Parse, Specs);
+            var markup = html.Write(doc.Open(Doc.Body), Specs, doc).Text;
+            Assert.StartsWith("<ul style=\"list-style-type:square\" data-list=\"square\">\n<li>x</li>\n<ul data-list=\"check\">", markup);
+            Assert.Equal(DocDump.Write(doc), DocDump.Write(Goldens.Rebuild(html.Read(markup).Items, Specs)));
+            Assert.Equal("list=circle:p|list=bullet:q", Shown(html.Read("<ul style=\"list-style-type: circle\"><li>p</li></ul><ul><li>q</li></ul>").Items));
+
+            Assert.Equal("list=number:a <!-- list: square -->", Shown(Markdown.Read("1. a <!-- list: square -->").Items));
+            Assert.Equal("list=bullet:b <!-- list: a) -->", Shown(Markdown.Read("- b <!-- list: a) -->").Items));
         }
 
         // PR #229 marks: italic, strikethrough, underline, superscript, subscript and highlight

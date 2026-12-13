@@ -270,6 +270,201 @@ namespace Editor.Core.NetTests
             Assert.Equal("raw:```smiles\nCCO\nCCN\n```", Shown("Intro\n\n```smiles\nCCO\nCCN\n```\n", 2));
         }
 
+        // A file's pictures live in the resources block at its end (Amendment 2, critic round 3). A save writes a new
+        // picture as a label and one definition; an edit elsewhere keeps every other byte, the block too; a block
+        // another tool wrote with its own label keeps its definition (R3-2); lines appended after the block leave the
+        // pictures readable, and a save keeps the block where it is (R3-3, review F-001); a picture written inline before the
+        // block existed stays editable; a hand-written reference with no block saves as it is. Fails if any of these
+        // moves a byte other than the edit's, drops a definition the text still names, or locks one of those blocks.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_files_pictures_save_in_its_resources_block_and_every_other_byte_stays()
+        {
+            const string Red = "data:image/png;base64,UkVE";
+            const string Blue = "data:image/png;base64,QkxVRQ==";
+            var file = Saved("Intro\n\nOutro\n", "Outro", "![p](" + Red + ")\n\nOutro");
+            var label = file.Substring(file.IndexOf("![p]", System.StringComparison.Ordinal) + 4, file.IndexOf("\n\nOutro", System.StringComparison.Ordinal) - file.IndexOf("![p]", System.StringComparison.Ordinal) - 4);
+            Assert.Equal("Intro\n\n![p]" + label + "\n\nOutro\n\n<!-- resources -->\n" + label + ": " + Red + "\n", file);
+            Assert.Equal("text", Shown(file, 2));
+            Assert.Equal(file.Replace("Intro", "Intro!"), Saved(file, "Intro", "Intro!"));
+
+            var two = Saved(file, "Intro", "Intro\n\n![q](" + Blue + ")");
+            var blue = two.Substring(two.IndexOf("![q]", System.StringComparison.Ordinal) + 4, two.IndexOf("\n\n![p]", System.StringComparison.Ordinal) - two.IndexOf("![q]", System.StringComparison.Ordinal) - 4);
+            Assert.Equal(file, two.Replace("![q]" + blue + "\n\n", "").Replace(blue + ": " + Blue + "\n", ""));
+
+            var mine = "Intro\n\n![p][img-mine]\n\nOutro\n\n<!-- resources -->\n[img-mine]: " + Red + "\n";
+            Assert.StartsWith("raw:", Shown(mine, 2));
+            Assert.Equal(mine.Replace("Outro", "Outro!"), Saved(mine, "Outro", "Outro!"));
+
+            Assert.Equal("text", Shown(file + "Appended\n", 2));
+            Assert.Equal((file + "Appended\n").Replace("Intro", "Intro!"), Saved(file + "Appended\n", "Intro", "Intro!"));
+
+            var inline = "Intro\n\n![p](" + Red + ")\n\nOutro\n";
+            Assert.Equal("text", Shown(inline, 2));
+            Assert.Equal(inline.Replace("Outro", "Outro!"), Saved(inline, "Outro", "Outro!"));
+
+            var logo = "Top\n\nSee ![logo][logo]\n\n[logo]: images/x.png\n";
+            Assert.Equal(logo.Replace("Top", "Top!"), Saved(logo, "Top", "Top!"));
+        }
+
+        // Review F-001, F-002, F-012: a save rebuilt the resources block (sorted, at the end, orphans dropped) even for a
+        // file nobody edited, and took a marker line inside a code fence for the block. An unedited file saves byte for
+        // byte (definitions out of order, one no picture names, lines after the block); an edit elsewhere keeps the
+        // block's lines as they are; a marker in a fence is the fence's text, and the block after it still gives the
+        // pictures; deleting a picture drops its definition. Fails if Layout rebuilds an unchanged block, if Unresourced
+        // reads a fenced marker, or if Resourced keeps a definition the text no longer names.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void An_unedited_resources_block_saves_as_it_is_and_a_marker_in_a_fence_is_code()
+        {
+            const string Red = "data:image/png;base64,UkVE";
+            const string Blue = "data:image/png;base64,QkxVRQ==";
+            var made = Saved("Intro\n\nOutro\n", "Outro", "![p](" + Red + ")\n\n![q](" + Blue + ")\n\nOutro");
+            var block = made.Substring(made.IndexOf("<!-- resources -->", System.StringComparison.Ordinal));
+            var lines = block.TrimEnd('\n').Split('\n');
+            Assert.Equal(3, lines.Length);
+            var pictures = made.Substring(0, made.IndexOf("<!-- resources -->", System.StringComparison.Ordinal));
+            var swapped = pictures + lines[0] + "\n" + lines[2] + "\n" + lines[1] + "\n";
+            var orphan = pictures + block + "[img-1-2]: " + Red + "\n";
+            var after = pictures + block + "Appended\n";
+            var fenced = pictures + block + "\n```\n<!-- resources -->\n[img-3-4]: " + Blue + "\n```\n";
+            foreach (var file in new[] { swapped, orphan, after, fenced })
+            {
+                Assert.Equal("text", Shown(file, 2));
+                Assert.Equal(file, Saved(file, null, null));
+                Assert.Equal(file.Replace("Intro", "Intro!"), Saved(file, "Intro", "Intro!"));
+            }
+
+            // Review round 2 (r2-correctness:1): a fence-like line in YAML front matter opens no fence.
+            var front = "---\nnote: |\n  ```\n---\n\n" + made;
+            Assert.Equal("text", Shown(front, 3));
+            Assert.Equal(front.Replace("Intro", "Intro!"), Saved(front, "Intro", "Intro!"));
+
+            var code = "Intro\n\n```\n<!-- resources -->\n[img-3-4]: " + Blue + "\n```\n";
+            Assert.Equal("raw:```\n<!-- resources -->\n[img-3-4]: " + Blue + "\n```", Shown(code, 2));
+            Assert.Equal(code, Saved(code, null, null));
+
+            var q = made.Substring(made.IndexOf("![q]", System.StringComparison.Ordinal), made.IndexOf("\n\nOutro", System.StringComparison.Ordinal) - made.IndexOf("![q]", System.StringComparison.Ordinal));
+            var gone = Saved(swapped, "\n\n" + q, "");
+            Assert.DoesNotContain(Blue, gone);
+            var qLine = lines[1].StartsWith(q.Substring(4), System.StringComparison.Ordinal) ? lines[1] : lines[2];
+            Assert.StartsWith(q.Substring(4) + ": " + Blue, qLine);
+            Assert.Equal(made.Replace("\n\n" + q, "").Replace(qLine + "\n", ""), gone);
+        }
+
+        // Review round 2 (r2-correctness:0, r2-tests:1): a resources block mid-file, lines after it, with and without a
+        // final line feed. Deleting every line after it, editing one, adding a picture and deleting one each change only
+        // those lines (and the definitions), and the block stays where it is. Fails if a kept block is joined as if it
+        // ended the file (null without a final line feed, a moved blank line with one), or if a changed block moves to
+        // the end.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_resources_block_mid_file_stays_put_through_edits_around_it()
+        {
+            const string Red = "data:image/png;base64,UkVE";
+            const string Blue = "data:image/png;base64,QkxVRQ==";
+            const string Green = "data:image/png;base64,R1JFRU4=";
+            var made = Saved("Intro\n\nOutro\n", "Outro", "![p](" + Red + ")\n\n![q](" + Blue + ")\n\nOutro");
+            var at = made.IndexOf("<!-- resources -->", System.StringComparison.Ordinal);
+            var pictures = made.Substring(0, at);
+            var block = made.Substring(at);
+            var q = made.Substring(made.IndexOf("![q]", System.StringComparison.Ordinal), made.IndexOf("\n\nOutro", System.StringComparison.Ordinal) - made.IndexOf("![q]", System.StringComparison.Ordinal));
+            var qLine = block.Substring(block.IndexOf(q.Substring(4) + ": ", System.StringComparison.Ordinal));
+            qLine = qLine.Substring(0, qLine.IndexOf('\n') + 1);
+            foreach (var end in new[] { "\n", "" })
+            {
+                var file = pictures + block + "Appended" + end;
+                Assert.Equal("text", Shown(file, 2));
+                Assert.Equal(pictures + block.Substring(0, block.Length - 1) + end, Saved(file, "Outro\n\nAppended", "Outro"));
+                Assert.Equal(file.Replace("Appended", "Appended!"), Saved(file, "Appended", "Appended!"));
+                Assert.Equal(file.Replace("\n\n" + q, "").Replace(qLine, ""), Saved(file, "\n\n" + q, ""));
+
+                var added = Saved(file, "Intro", "Intro\n\n![r](" + Green + ")");
+                var r = added.Substring(added.IndexOf("![r]", System.StringComparison.Ordinal) + 4, added.IndexOf("\n\n![p]", System.StringComparison.Ordinal) - added.IndexOf("![r]", System.StringComparison.Ordinal) - 4);
+                Assert.Equal(file, added.Replace("![r]" + r + "\n\n", "").Replace(r + ": " + Green + "\n", ""));
+            }
+        }
+
+        // Review F-001(d): a picture over 32,768 units (another tool's, or a demo page's) cannot load, so its block stays
+        // locked as text; one beside it that fits loads editable. An unedited save keeps every byte, and an edit
+        // elsewhere keeps the block and both definitions. Fails if the save rebuilds or drops the big one's definition.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_locked_picture_over_the_cap_beside_a_small_one_keeps_its_bytes()
+        {
+            const string Red = "data:image/png;base64,UkVE";
+            var big = "data:image/png;base64," + new string('A', 40000);
+            Assert.False(SpecTable.SafeImage(big));
+            var file = "Intro\n\n![b][" + Label(big) + "]\n\n![s][" + Label(Red) + "]\n\nOutro\n\n<!-- resources -->\n[" + Label(big) + "]: " + big + "\n[" + Label(Red) + "]: " + Red + "\n";
+            Assert.StartsWith("raw:![b]", Shown(file, 2));
+            Assert.Equal("text", Shown(file, 3));
+            Assert.Equal(file, Saved(file, null, null));
+            Assert.Equal(file.Replace("Outro", "Outro!"), Saved(file, "Outro", "Outro!"));
+        }
+
+        // Markdown's label of a picture (Markdown.Label): "img-" and two hashes of its data.
+        private static string Label(string src)
+        {
+            double a = 0;
+            double b = 0;
+            for (var i = 0; i < src.Length; i++)
+            {
+                a = ((a * 31) + src[i]) % 1000000007;
+                b = ((b * 37) + src[i]) % 1000000007;
+            }
+
+            return "img-" + a.ToString(System.Globalization.CultureInfo.InvariantCulture) + "-" + b.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        // Review F-003: the reader took no level comment above a line that starts with "|", so a level-2 paragraph that
+        // starts with one wrote a level its read did not give back: it lost its level on a reload, and an Edit beside
+        // it was refused. Only a pipe table's first line refuses the comment now. Fails if the reader checks the "|".
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_leveled_paragraph_that_starts_with_a_pipe_keeps_its_level_and_an_edit_beside_it_applies()
+        {
+            var text = "<!-- level: 2 -->\n|x| y\n\nplain\n";
+            var seat = Loaded(text);
+            var first = seat.Doc.Open(Doc.Body).Items[0];
+            Assert.Equal("2", first.Props.Get(SpecTable.Level));
+            Assert.Equal(text, Markdown.Write(seat.Doc.Open(Doc.Body), Specs, seat.Doc).Text + "\n");
+            Assert.Equal("text", Shown(text, 1));
+            Assert.Null(seat.Edit(Markdown.Format, new List<FindReplace> { new FindReplace("plain", "plain!") }).Error);
+            Assert.Equal(text.Replace("plain", "plain!"), Saved(text, "plain", "plain!"));
+
+            var table = "<!-- level: 2 -->\n| a |\n| --- |\n";
+            Assert.Equal("raw:<!-- level: 2 -->", Shown(table, 1));
+        }
+
+        // The level of a paragraph, a heading or a quote that is no list item is a comment line above it (D-R2-1,
+        // Amendment 2b): it writes with no loss, loads editable with the same shapes, and an edit elsewhere keeps its
+        // bytes. A level comment above a list item stays text (R3-4). Fails if the level is lost on a reload (the
+        // tester's D-R2-1), if such a block loads locked, or if the comment takes a list item's level.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_paragraphs_level_saves_as_a_comment_line_above_it_and_loads_back()
+        {
+            var text = "<!-- level: 2 -->\none\\\ntwo\n\n<!-- level: 3 -->\n## Head\n\n<!-- level: 2 -->\n> quote\n\nplain\n";
+            var seat = Loaded(text);
+            var written = Markdown.Write(seat.Doc.Open(Doc.Body), Specs, seat.Doc);
+            Assert.Empty(written.Losses);
+            Assert.Equal(text, written.Text + "\n");
+            var levels = "";
+            foreach (var item in seat.Doc.Open(Doc.Body).Items) if (item.Kind == ItemKind.Break) levels += (item.Props.Get(SpecTable.Level) ?? "-") + " ";
+            Assert.Equal("2 3 2 - ", levels.Substring(levels.Length - 8));
+            for (var b = 1; b <= 4; b++) Assert.Equal("text", Shown(text, b));
+            Assert.Equal(text.Replace("plain", "plain!"), Saved(text, "plain", "plain!"));
+
+            var listed = "<!-- level: 2 -->\n- item\n";
+            var list = Markdown.ReadFile(listed);
+            Assert.Null(list.Items[list.Items.Count - 5].Props.Get(SpecTable.Level));
+            Assert.Equal("bullet", list.Items[list.Items.Count - 5].Props.Get(SpecTable.List));
+
+            // Review F-013: the comment itself stays, as text of its own, through a save.
+            Assert.Equal("raw:<!-- level: 2 -->", Shown(listed, 1));
+            Assert.Equal(listed.Replace("item", "item!"), Saved(listed, "item", "item!"));
+        }
+
         [Fact]
         [Trait("Priority", "P0")]
         public void A_CRLF_file_stays_CRLF_an_edited_paragraph_is_one_line_and_list_spacing_stays()

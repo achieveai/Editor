@@ -1,6 +1,7 @@
 namespace Editor.Control.Input
 {
     using System;
+    using System.Collections.Generic;
     using System.Web.Html;
     using Editor.Control.Dom;
     using Editor.Control.View;
@@ -101,6 +102,12 @@ namespace Editor.Control.Input
 
         /// <summary>Told the session's Status after each command, undo or redo (EditorControl.Notes).</summary>
         public Action<string> Noted;
+
+        /// <summary>Given a pasted picture file, when the paste holds nothing else (EditorControl.AllowImages); null: a paste takes only text.</summary>
+        public Action<File> PastedImage;
+
+        /// <summary>Word's Alt+=, a new equation (EditorControl.AllowEquations); null: the key stays the browser's.</summary>
+        public Action AltEquals;
 
         /// <summary>
         /// Stops listening. A composition still going on ends here: its text is read back and the
@@ -216,15 +223,51 @@ namespace Editor.Control.Input
         }
 
         // A paste is the model's: the browser's own is stopped, and the clipboard's html, else its
-        // plain text, goes in as one edit. A composition is ended and typed text is read first.
+        // plain text, goes in as one edit. A composition is ended and typed text is read first. A picture file goes to
+        // PastedImage when the html keeps nothing (only breaks): a screenshot, or a browser's or Office's "Copy image",
+        // whose <img> points at another host or a file. A table copied with a picture of it (Excel) stays a table.
         private void OnPaste(Element element, ElementEvent evt)
         {
             evt.PreventDefault();
             var data = DomShims.Clipboard(evt).ClipboardData;
             this.Commit();
             this.Settle();
-            this.session.Paste(data.GetData("text/html"), data.GetData("text/plain"));
+            var html = data.GetData("text/html");
+            var picture = this.PastedImage == null ? null : Picture(data);
+            if (picture != null && (string.IsNullOrEmpty(html) || this.session.Html == null || Empty(this.session.Html.Read(html).Items)))
+            {
+                this.PastedImage(picture);
+                return;
+            }
+
+            this.session.Paste(html, data.GetData("text/plain"));
             this.Note();
+        }
+
+        /// <summary>Pastes html, else plain text, as a paste does: the toolbar's Paste button reads them from the clipboard.</summary>
+        internal void PasteText(string html, string text)
+        {
+            this.Commit();
+            this.Settle();
+            this.session.Paste(html, text);
+            this.Note();
+        }
+
+        // The clipboard's first picture file; null for none.
+        private static File Picture(DataTransfer data)
+        {
+            for (var i = 0; i < data.Items.Length; i++)
+            {
+                if (data.Items[i].Kind == "file" && data.Items[i].Type.IndexOf("image/") == 0) return data.Items[i].GetAsFile();
+            }
+
+            return null;
+        }
+
+        private static bool Empty(List<Item> items)
+        {
+            for (var i = 0; i < items.Count; i++) if (items[i].Kind != ItemKind.Break) return false;
+            return true;
         }
 
         // A copy, or a cut, is the model's too (step 5): the browser's own copy holds data-color
@@ -257,7 +300,7 @@ namespace Editor.Control.Input
         }
 
         // The marks: Ctrl+B, I, U, Ctrl+Shift+X (strikethrough), Ctrl+. and Ctrl+, (super- and
-        // subscript), Ctrl+Shift+H (highlight), Ctrl+E (code), Ctrl+\\ (clear formatting); undo: Ctrl+Z, and Ctrl+Y
+        // subscript), Ctrl+Shift+H (highlight), Ctrl+E (code), Ctrl+\\ (clear formatting); Alt+= (a new equation, AltEquals); undo: Ctrl+Z, and Ctrl+Y
         // or Ctrl+Shift+Z. Cmd on a Mac. The browser's own bold, italic, underline and undo never
         // run. Run and Replay end a composition first.
         private void OnKeyDown(Element element, ElementEvent evt)
@@ -268,6 +311,13 @@ namespace Editor.Control.Input
             this.vertical = null;
             if (this.StepOverTable(evt)) return;
             if (this.ArmVertical(evt)) return;
+            if (this.TabIndent(evt)) return;
+            if (evt.AltKey && !evt.CtrlKey && !evt.MetaKey && evt.Key == "=" && evt.KeyCode != 229 && !this.composing && this.AltEquals != null)
+            {
+                evt.PreventDefault();
+                this.AltEquals();
+                return;
+            }
 
             var key = evt.CtrlKey || evt.MetaKey ? evt.Key.ToLowerCase() : "";
             var mark = key == "b" ? SpecTable.Bold : key == "i" ? SpecTable.Italic : key == "u" ? SpecTable.Underline
@@ -279,6 +329,21 @@ namespace Editor.Control.Input
             if (mark != null) this.Run(Commands.Toggle(mark));
             else if (key == "\\") this.Run(Commands.Clear);
             else this.Replay(key == "y" || evt.ShiftKey);
+        }
+
+        // Tab and Shift+Tab in the body indent and outdent the paragraphs of the selection (list items change level),
+        // as in Word, and the focus never leaves the editor. A cell is CellInput's (next and previous cell). Ctrl, Alt,
+        // Cmd and the keys of a composition stay the browser's.
+        private bool TabIndent(ElementEvent evt)
+        {
+            if (evt.Key != "Tab" || evt.CtrlKey || evt.MetaKey || evt.AltKey || evt.KeyCode == 229 || this.composing) return false;
+
+            var focus = DomShims.Selection().FocusNode;
+            if (focus != null && this.view.CellOf(focus) != null) return false;
+
+            evt.PreventDefault();
+            this.Run(Commands.Indent(evt.ShiftKey ? -1 : 1));
+            return true;
         }
 
         // ArrowRight or ArrowLeft at a caret in the body right beside a table steps over the table,

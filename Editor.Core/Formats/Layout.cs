@@ -45,23 +45,35 @@ namespace Editor.Core.Formats
         internal static string Save(string onDisk, Doc doc, SpecTable specs, out int passes)
         {
             passes = 0;
-            var now = Markdown.Write(doc.Open(Doc.Body), specs, doc).Text;
+            var written = Markdown.Write(doc.Open(Doc.Body), specs, doc);
+            var whole = Markdown.WithResources(written.Text, written.Resources);
             if (Over(onDisk)) return null;
-            if (Over(now)) return now;
+            if (Over(whole)) return whole;
             var disk = onDisk.Replace("\r\n", "\n");
             var olds = new List<string>();
             var was = new List<string>();
             var news = new List<string>();
             var keys = new List<string>();
             Blocks(disk, olds, was);
-            Blocks(now, news, keys);
+            Blocks(whole, news, keys);
+
+            // The resources block is laid out apart: the blocks are the rest, and the block goes back (Resourced).
+            var defs = new List<string>();
+            int blockStart;
+            int blockStop;
+            var body = Markdown.Unresourced(onDisk, defs, out blockStart, out blockStop);
+            var block = blockStart < 0 ? null : onDisk.Substring(blockStart, blockStop - blockStart);
             var match = Match(was, keys);
 
-            // Each old block's own bytes: at[k] is where the k-th character of disk is in onDisk.
+            // Each old block's own bytes: at[k] is where the k-th character of the old blocks is in body.
             var at = new List<int>();
-            for (var r = 0; r <= onDisk.Length; r++) if (r == onDisk.Length || onDisk[r] != '\r' || r + 1 == onDisk.Length || onDisk[r + 1] != '\n') at.Add(r);
+            for (var r = 0; r <= body.Length; r++) if (r == body.Length || body[r] != '\r' || r + 1 == body.Length || body[r + 1] != '\n') at.Add(r);
             var raws = new List<string>();
-            for (int i = olds.Count - 1, e = disk.Length; i >= 0; e -= olds[i--].Length) raws.Insert(0, onDisk.Substring(at[e - olds[i].Length], at[e] - at[e - olds[i].Length]));
+            for (int i = olds.Count - 1, e = at.Count - 1; i >= 0; e -= olds[i--].Length) raws.Insert(0, body.Substring(at[e - olds[i].Length], at[e] - at[e - olds[i].Length]));
+
+            // The first old block after the file's resources block (olds.Count when it ends the file).
+            var ahead = olds.Count;
+            for (int k = olds.Count - 1, pos = body.Length; block != null && k >= 0; k--) if ((pos -= raws[k].Length) >= blockStart) ahead = k;
 
             // A new empty paragraph is layout, not a "<br>" line; one the file had stays.
             for (var j = news.Count - 1; j >= 0; j--) if (match[j] < 0 && Trimmed(news[j]) == Markdown.EmptyBlock) { news.RemoveAt(j); keys.RemoveAt(j); match.RemoveAt(j); }
@@ -102,8 +114,14 @@ namespace Editor.Core.Formats
             {
                 // In the old blocks' own bytes and line endings; the check reads it with LF only, as disk.
                 var text = "";
-                for (var j = 0; j < pieces.Count; j++) text += (sources[j] < 0 ? pieces[j] : Raw(pieces[j], olds[sources[j]], raws[sources[j]])) + (j + 1 < pieces.Count && Feeds(pieces[j]).Length == 0 ? "\n\n" : "");
-                text = Trimmed(text) + Feeds(onDisk);
+                var place = -1;
+                for (var j = 0; j < pieces.Count; j++)
+                {
+                    if (place < 0 && block != null && sources[j] >= ahead) place = text.Length;
+                    text += (sources[j] < 0 ? pieces[j] : Raw(pieces[j], olds[sources[j]], raws[sources[j]])) + (j + 1 < pieces.Count && Feeds(pieces[j]).Length == 0 ? "\n\n" : "");
+                }
+
+                text = Resourced(text, written.Resources, defs, onDisk, body, block, blockStart, place);
                 var back = new List<string>();
                 passes++;
                 Blocks(text.Replace("\r\n", "\n"), new List<string>(), back);
@@ -118,6 +136,42 @@ namespace Editor.Core.Formats
                 widened.Add(fresh ? -1 - first : first);
                 pieces[first] = fresh ? Trimmed(news[first]) + Feeds(pieces[first]) : Trimmed(pieces[first]) + "\n\n";
             }
+        }
+
+        // The laid-out text with its resources block. The file's block (kept: its bytes from blockStart, or null) stays as
+        // it is while it still holds what the text needs: each definition of now's is one of the file's, with its src,
+        // and each of the file's that body (the old text) named is still named, and no other (review F-001: definitions
+        // out of order, one no picture names, lines after it). Else a new block takes its place, in the file's line
+        // ending: each definition of now's, and then of the file's, whose label the text names, once (none: no block).
+        // A file's block goes where it was (place in text; -1 for after the last block, with the line feeds that were
+        // before it), else after the text with a blank line; then the file's ending. A kept block may name a picture by
+        // a label now's items do not hold (another tool's), and its picture stays with it.
+        private static string Resourced(string text, string resources, List<string> defs, string onDisk, string body, string kept, int blockStart, int place)
+        {
+            var all = new List<string>();
+            Markdown.Unresourced(resources, all);
+            var same = kept != null;
+            for (var d = 0; same && d < all.Count; d += 2)
+            {
+                same = false;
+                for (var f = 0; !same && f < defs.Count; f += 2) same = defs[f] == all[d] && defs[f + 1] == all[d + 1];
+            }
+
+            for (var d = 0; same && d < defs.Count; d += 2) same = (Ordinal.IndexOf(text, "][" + defs[d] + "]", 0) >= 0) == (Ordinal.IndexOf(body, "][" + defs[d] + "]", 0) >= 0);
+            var block = "";
+            if (!same) all.AddRange(defs);
+            for (var d = 0; !same && d < all.Count; d += 2)
+            {
+                if (Ordinal.IndexOf(text, "][" + all[d] + "]", 0) >= 0 && Ordinal.IndexOf(block, "\n[" + all[d] + "]: ", 0) < 0) block += "\n[" + all[d] + "]: " + all[d + 1];
+            }
+
+            // Review round 2: a block mid-file with every line after it gone is joined by the line feeds before it, not
+            // by those that ended the file.
+            var end = Ordinal.IndexOf(onDisk, "\r\n", 0) >= 0 ? "\r\n" : "\n";
+            var made = same ? kept : block.Length == 0 ? "" : (Markdown.ResourcesLine + block).Replace("\n", end) + (kept == null ? "" : Feeds(kept));
+            if (kept != null && place >= 0) return Trimmed(text.Substring(0, place) + made + text.Substring(place)) + Feeds(onDisk);
+            if (made.Length == 0) return Trimmed(text) + Feeds(onDisk);
+            return Trimmed(text) + (kept == null ? end + end : Feeds(body.Substring(0, blockStart))) + Trimmed(made) + Feeds(onDisk);
         }
 
         /// <summary>
@@ -146,6 +200,7 @@ namespace Editor.Core.Formats
         private static void Blocks(string text, List<string> slices, List<string> keys)
         {
             var read = Markdown.ReadFile(text);
+            text = Markdown.Unresourced(text, new List<string>());
             for (var i = 0; i < read.Items.Count; i++) if (read.Items[i].Kind == ItemKind.Break) keys.Add(Key(read.Items[i])); else keys[keys.Count - 1] += Key(read.Items[i]);
             for (var b = 0; b < read.BlockAt.Count; b++) slices.Add(text.Substring(read.BlockAt[b], (b + 1 < read.BlockAt.Count ? read.BlockAt[b + 1] : text.Length) - read.BlockAt[b]));
         }

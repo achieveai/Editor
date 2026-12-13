@@ -156,18 +156,17 @@ namespace Editor.Tests.Shared
             "[site](https://example.com)\n\n" +
             "a  b <& **B**r**x**z\n\n" +
             "<br>\n\n" +
-            "in\n\n" +
+            "<!-- level: 2 -->\nin\n\n" +
             "left\n\n" +
             "- ## hl\n\n" +
             "bad";
 
-        /// <summary>What G2's writer cannot write: the centre, the colours, the level-2 paragraph's indent, the javascript: link.</summary>
-        public const string G2WriteLosses = "align: block 6; color: block 8; indent: block 10; link javascript:";
+        /// <summary>What G2's writer cannot write: the centre, the colours, the javascript: link.</summary>
+        public const string G2WriteLosses = "align: block 6; color: block 8; link javascript:";
 
         /// <summary>
         /// G2's Markdown read back, as a document dump (written by hand from the rules; the first run agreed):
-        /// G1's dump less what Markdown does not write: the centre, the colours and the level-2
-        /// paragraph's level.
+        /// G1's dump less what Markdown does not write: the centre and the colours.
         /// </summary>
         public const string G2Read =
             "{\"flows\":[\n" +
@@ -193,7 +192,7 @@ namespace Editor.Tests.Shared
             "  {\"text\":\"x\",\"props\":{\"bold\":\"1\"}},\n" +
             "  {\"text\":\"z\"},\n" +
             "  {\"break\":1},\n" +
-            "  {\"break\":1},\n" +
+            "  {\"break\":1,\"props\":{\"level\":\"2\"}},\n" +
             "  {\"text\":\"in\"},\n" +
             "  {\"break\":1},\n" +
             "  {\"text\":\"left\"},\n" +
@@ -638,6 +637,9 @@ namespace Editor.Tests.Shared
             "a {math  x}", "a ", "equation: block 1", "",
             "a {math p$q}", "a ", "equation: block 1", "",
             "a {math x} 5", "a $x$ 5", "", "math:x",
+            "{display x^2}", "$$\nx^2\n$$", "", "math:x^2 display=1",
+            "a {display x} b", "a $x$ b", "", "math:x",
+            "{display p$$q}", "<br>", "equation: block 1", "",
             "{smiles CCO}", "```smiles\nCCO\n```", "", "smiles:CCO",
             "{image images/x.jpg a}", "![a](images/x.jpg)", "", "image: src=images/x.jpg alt=a",
             "costs $5 and $10", "costs $5 and $10", "", "",
@@ -657,7 +659,7 @@ namespace Editor.Tests.Shared
         };
 
         /// <summary>
-        /// The Markdown reader alone (row 4-11b's reader side of SafeImage, the $$ ruling, the
+        /// The Markdown reader alone (row 4-11b's reader side of SafeImage, $$ as a Display equation only on lines of its own, the
         /// Pandoc rule): text, the objects it reads, its loss lines.
         /// </summary>
         public static readonly string[] ReadCases =
@@ -666,7 +668,10 @@ namespace Editor.Tests.Shared
             "![a](//x.example/a.png)", "", "image src",
             "![a](javascript:x)", "", "image src",
             "![a](data:image/png;base64,AAAA)", "image: src=data:image/png;base64,AAAA alt=a", "",
-            "$$x$$", "", "",
+            "$$x$$", "math:x display=1", "",
+            "$$\n\\frac{a}{b}\n+ c\n$$\nafter", "math:\\frac{a}{b} + c display=1", "",
+            "$$\na\n\nb\n$$", "", "",
+            "a $$x$$ b", "", "",
             "$ x$ and $x $ and $5", "", "",
             "| a | b |\n| :-- | --: |\n| c |\n| d | e | f |", "table:a\tb\nc\t\nd\te", "table cells",
             "| a \\| b |\n| - |", "table:a | b", "",
@@ -733,6 +738,8 @@ namespace Editor.Tests.Shared
                 if (spec[0] == '~') spec = spec.Substring(1);
                 var type = spec.Substring(0, spec.IndexOf(' '));
                 var source = spec.Substring(type.Length + 1);
+                if (type == "display") props = props.With(SpecTable.Display, SpecTable.On);
+                if (type == "display") type = Markdown.Equation;
                 if (type == Markdown.Image)
                 {
                     var parts = source.Split(' ');
@@ -799,7 +806,7 @@ namespace Editor.Tests.Shared
         public static string Show(Item item)
         {
             var text = item.Type + ":" + (item.Type == TableGrid.Type && item.Text != null ? Cells(item.Text) : item.Text ?? "");
-            var keys = new[] { "src", "alt", "width" };
+            var keys = new[] { "src", "alt", "width", SpecTable.Display };
             for (var k = 0; k < keys.Length; k++)
             {
                 if (item.Props.Get(keys[k]) != null) text += " " + keys[k] + "=" + item.Props.Get(keys[k]);

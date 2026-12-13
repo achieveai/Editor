@@ -49,5 +49,16 @@ namespace Editor.UnitTests
             var fault = Goldens.CheckG4(DomMarkup.Parse);
             assert.IsTrue(fault == null, fault ?? "W1 and W2 read as the Tester saw them pasted");
         }
+
+        // The equation goldens (Tests/Shared/MathGoldens.cs) through DOMParser and NScript's compiled Core. Fails if the
+        // browser parses MathML or Word's OMML (with its prefixed tags and self-closed elements opened by OpenTags)
+        // unlike AngleSharp, or if the compiled Core folds a math letter (a surrogate pair) or writes LaTeX otherwise
+        // than .NET.
+        [Test]
+        public static void Equation_markup_gives_the_same_LaTeX_through_the_browsers_parser(Assert assert)
+        {
+            var fault = MathGoldens.Check(DomMarkup.Parse);
+            assert.IsTrue(fault == null, fault ?? "MathML and OMML give their LaTeX");
+        }
     }
 }

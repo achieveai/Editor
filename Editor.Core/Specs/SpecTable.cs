@@ -37,6 +37,12 @@ namespace Editor.Core.Specs
         /// <summary>A paragraph's heading level, "1" to "6", on its break.</summary>
         public const string Heading = "heading";
 
+        /// <summary>The Title style, a <see cref="Heading"/> value: Markdown writes it as a level-1 heading.</summary>
+        public const string Title = "title";
+
+        /// <summary>The Subtitle style, a <see cref="Heading"/> value: Markdown writes it as a level-2 heading.</summary>
+        public const string Subtitle = "subtitle";
+
         /// <summary>A text colour, such as "red", drawn as data-color.</summary>
         public const string Color = "color";
 
@@ -44,8 +50,9 @@ namespace Editor.Core.Specs
         public const string Link = "link";
 
         /// <summary>
-        /// A list item, on its paragraph's break: "bullet", "number" (1. 2. 3.), or another numbered
-        /// style, its counter (1, a, A, i or I) then its suffix (".", ")" or none), as "a)" or "I".
+        /// A list item, on its paragraph's break: a bullet style (<see cref="Bullets"/>: "bullet", Word's
+        /// default, or one glyph at every level), "number" (1. 2. 3.), or another numbered style, its
+        /// counter (1, a, A, i or I) then its suffix (".", ")" or none), as "a)" or "I".
         /// </summary>
         public const string List = "list";
 
@@ -71,6 +78,12 @@ namespace Editor.Core.Specs
         /// source is kept as written, line feeds and tabs too (ParaText.Stored).
         /// </summary>
         public const string Locked = "locked";
+
+        /// <summary>
+        /// On an equation: Word's Display mode, drawn on a line of its own and centred while it is alone in its
+        /// paragraph. Beside text it is inline, as Word makes it (Markdown <c>$$…$$</c>, HTML <c>math display="block"</c>).
+        /// </summary>
+        public const string Display = "display";
 
         private const string Upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
         private const string Letters = "abcdefghijklmnopqrstuvwxyz";
@@ -156,16 +169,42 @@ namespace Editor.Core.Specs
             return Ordinal.IndexOf(lower, "http://", 0) == 0 || Ordinal.IndexOf(lower, "https://", 0) == 0 || Ordinal.IndexOf(lower, "mailto:", 0) == 0 || Relative(address);
         }
 
+        /// <summary>The most units a data: image src may have: the product's 32,768, so a pasted picture never makes a file too big to save.</summary>
+        public const int ImageUnits = 32768;
+
+        /// <summary>The image cap of the playground and the demo, whose pictures are picked or pasted from files: 512 KiB.</summary>
+        public const int PictureUnits = 524288;
+
+        // Set by the page; 0 is ImageUnits. No initializer: NScript runs a static initializer at the class's first
+        // use, which may come after the page set it, and would put it back.
+        private static int imageCap;
+
+        /// <summary>The image cap this host keeps (<see cref="SafeImage(string)"/>): <see cref="ImageUnits"/>, unless the page raises it before it opens an editor.</summary>
+        public static int ImageCap
+        {
+            get { return imageCap > 0 ? imageCap : ImageUnits; }
+
+            // Only Editor.Demo's pages set it (their own bundle); product code must not. The silo never sets it, so its
+            // Markdown writes and reads pictures at ImageUnits, and a bigger one a raised page let in would not save.
+            set { imageCap = value; }
+        }
+
         /// <summary>
         /// An image address the editor keeps: a base64 PNG, JPEG, GIF or WebP data: URL of
-        /// at most 32,768 units, or a relative path of at most 2,048 units, made only of A-Z a-z 0-9
+        /// at most <see cref="ImageCap"/> units, or a relative path of at most 2,048 units, made only of A-Z a-z 0-9
         /// . _ ~ / % -, that does not start with //. Nothing else: it could load from another host.
         /// </summary>
         public static bool SafeImage(string src)
         {
+            return SafeImage(src, ImageCap);
+        }
+
+        /// <summary>As <see cref="SafeImage(string)"/>, with a data: URL of at most <paramref name="cap"/> units.</summary>
+        public static bool SafeImage(string src, int cap)
+        {
             var at = src == null ? -1 : Ordinal.IndexOf(src, ";base64,", 0);
             var type = at < 0 ? "" : src.Substring(0, at);
-            if (type == "data:image/png" || type == "data:image/jpeg" || type == "data:image/gif" || type == "data:image/webp") return src.Length <= 32768 && Only(src, at + 8, Upper + Letters + "0123456789+/=");
+            if (type == "data:image/png" || type == "data:image/jpeg" || type == "data:image/gif" || type == "data:image/webp") return src.Length <= cap && Only(src, at + 8, Upper + Letters + "0123456789+/=");
             return src != null && Relative(src);
         }
 
@@ -209,17 +248,33 @@ namespace Editor.Core.Specs
             return lower.Text;
         }
 
-        /// <summary>A list value the editor draws: "bullet", "number", or a counter of 1 a A i I and a suffix of . ) or none, but "1." (that is "number").</summary>
+        /// <summary>
+        /// The bullet styles, as Word's Bullet Library: "bullet" (• then ◦ and ▪ a level deeper, Word's default) and
+        /// one glyph at every level, ○ ■ ◆ ➢ ✓ (<see cref="BulletGlyphs"/>).
+        /// </summary>
+        public static readonly string[] Bullets = { "bullet", "circle", "square", "diamond", "arrow", "check" };
+
+        /// <summary>The glyph each of <see cref="Bullets"/> draws at the first level.</summary>
+        public static readonly string[] BulletGlyphs = { "\u2022", "\u25CB", "\u25A0", "\u25C6", "\u27A2", "\u2713" };
+
+        /// <summary>A bullet list value: one of <see cref="Bullets"/>.</summary>
+        public static bool IsBullet(string value)
+        {
+            for (var i = 0; i < Bullets.Length; i++) if (Bullets[i] == value) return true;
+            return false;
+        }
+
+        /// <summary>A list value the editor draws: a bullet style, "number", or a counter of 1 a A i I and a suffix of . ) or none, but "1." (that is "number").</summary>
         public static bool IsList(string value)
         {
-            if (value == "bullet" || value == "number") return true;
+            if (IsBullet(value) || value == "number") return true;
             return value != null && value.Length >= 1 && value.Length <= 2 && "1aAiI".IndexOf(value[0]) >= 0 && (value.Length == 1 || ".)".IndexOf(value[1]) >= 0) && value != "1.";
         }
 
-        /// <summary>A numbered list value: any list but "bullet".</summary>
+        /// <summary>A numbered list value: any list but a bullet style.</summary>
         public static bool Ordered(string value)
         {
-            return IsList(value) && value != "bullet";
+            return IsList(value) && !IsBullet(value);
         }
 
         /// <summary>The list value of a counter (1 a A i I) and a suffix (. ) or ""): "number" for 1 and ".".</summary>
