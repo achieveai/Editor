@@ -44,6 +44,12 @@ namespace Editor.Core.NetTests
                 {
                     Assert.True(MathTex.Command(Picked(entry.Text)) == Picked(entry.Tex), entry.Name);
                     Assert.True(Marks(entry.Text) <= 1 && Marks(entry.Tex) <= 1, entry.Name);
+
+                    // #273 review: a pick glued to a command word (\sin‹\theta›) makes typed x read \sinx, no command.
+                    var pick = entry.Tex.IndexOf('‹');
+                    var word = pick;
+                    while (word > 0 && char.IsLetter(entry.Tex[word - 1])) word--;
+                    Assert.False(pick > 0 && word > 0 && word < pick && entry.Tex[word - 1] == '\\', entry.Name + ": " + entry.Tex);
                 }
             }
 

@@ -101,6 +101,66 @@ namespace Editor.Core.NetTests
             Assert.Equal("one\n\n---\n\ntwo", seat.Read(Markdown.Format).Text);
         }
 
+        // Review (#273, Markdown.cs:1579): plain text pasted right before or right after a line goes into a paragraph of
+        // its own, as typed text does, so a save keeps the line. Fails if PasteText leaves the text in the line's
+        // paragraph: Markdown writes a line only alone, so the line vanishes on save.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void Text_pasted_at_either_edge_of_a_line_keeps_the_line_on_save()
+        {
+            foreach (var file in new[] { "a\n\n---\n\nb\n", "***\n\nb\n" })
+            {
+                foreach (var after in new[] { false, true })
+                {
+                    var seat = new Session("D", "user-D", new Doc(), 0, Specs);
+                    Assert.Null(seat.Edit(Markdown.File, new List<FindReplace> { new FindReplace("", file) }).Error);
+                    var at = seat.Doc.Open(Doc.Body).Items.FindIndex(i => i.Type == Markdown.Rule) + (after ? 1 : 0);
+                    seat.Select(new Sel(new Pos(Doc.Body, at, Bias.Before), new Pos(Doc.Body, at, Bias.Before)));
+                    seat.Execute(Commands.PasteText("note"));
+
+                    var saved = Layout.Save(file, seat.Doc, Specs);
+                    var back = new Session("L", "user-L", new Doc(), 0, Specs);
+                    Assert.Null(back.Edit(Markdown.File, new List<FindReplace> { new FindReplace("", saved) }).Error);
+                    Assert.Equal(1, Rules(back.Doc.Open(Doc.Body).Items));
+                    var text = back.Read(Markdown.Format).Text;
+                    var note = text.IndexOf("note\n\n");
+                    var rule = text.IndexOf(text.StartsWith("***") ? "***" : "---");
+                    Assert.True(note >= 0 && rule >= 0 && (after ? note > rule : note < rule), file + (after ? " after: " : " before: ") + text);
+                }
+            }
+        }
+
+        // Review (#273, Markdown.cs:1039): deleting the text above two lines leaves "---" first in the file, which with the
+        // next "---" a reader takes for front matter. The save writes that first line "***" instead of refusing; real
+        // front matter keeps its bytes. Fails if Layout keeps "---" first (the save is refused, Edit goes read-only).
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void Deleting_the_text_above_two_lines_saves_them_as_lines_not_front_matter()
+        {
+            var file = "head\n\n---\n\n---\n\ntail\n";
+            var seat = new Session("D", "user-D", new Doc(), 0, Specs);
+            Assert.Null(seat.Edit(Markdown.File, new List<FindReplace> { new FindReplace("", file) }).Error);
+            var items = seat.Doc.Open(Doc.Body).Items;
+            var h = items.FindIndex(i => i.Text == "h");
+            seat.Select(new Sel(new Pos(Doc.Body, h, Bias.Before), new Pos(Doc.Body, h + 4, Bias.Before)));
+            seat.Execute(Commands.Delete);
+
+            var saved = Layout.Save(file, seat.Doc, Specs);
+            Assert.NotNull(saved);
+            Assert.StartsWith("***", saved);
+            var back = new Session("L", "user-L", new Doc(), 0, Specs);
+            Assert.Null(back.Edit(Markdown.File, new List<FindReplace> { new FindReplace("", saved) }).Error);
+            Assert.Equal(2, Rules(back.Doc.Open(Doc.Body).Items));
+            Assert.EndsWith("tail", back.Read(Markdown.Format).Text);
+
+            // Real front matter stays as it was when the text after it changes.
+            var yaml = "---\ntitle: x\n---\n\nbody\n";
+            var front = new Session("Y", "user-Y", new Doc(), 0, Specs);
+            Assert.Null(front.Edit(Markdown.File, new List<FindReplace> { new FindReplace("", yaml) }).Error);
+            Assert.Null(front.Edit(Markdown.File, new List<FindReplace> { new FindReplace("body", "body!") }).Error);
+            Assert.Equal("---\ntitle: x\n---\n\nbody!\n", Layout.Save(yaml, front.Doc, Specs));
+        }
+
         // The lines a reader sees: an undone or deleted one stays in the items, hidden.
         private static int Rules(IList<Item> items)
         {

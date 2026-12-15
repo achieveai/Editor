@@ -22,7 +22,9 @@ namespace Editor.Core.Formats
             "Other", "… ⋯ ⋮ ⋱ ⟨ ⟩ ⌊ ⌋ ⌈ ⌉ ‖ ∠ ℏ ℓ ℜ ℑ ℵ",
         };
 
-        // Equation templates by group, in threes: the name, Word's linear form, and the LaTeX it reads as.
+        // Equation templates by group, in threes: the name, Word's linear form, and the LaTeX it reads as. A pick right
+        // after a command word has a space before it in LaTeX (\sin ‹\theta›), so a letter typed over it ends the word
+        // (\sin x, not \sinx); TeX ignores that space, so both forms still read the same.
         private static readonly string[] Structures =
         {
             "Fraction", "(‹a›)/(b)", "\\frac{‹a›}{b}",
@@ -44,7 +46,7 @@ namespace Editor.Core.Formats
             "Hat", "‹x›̂", "\\hat{‹x›}",
             "Bar", "‹x›̄", "\\bar{‹x›}",
             "Vector", "‹v›⃗", "\\vec{‹v›}",
-            "Sine", "sin ‹θ›", "\\sin‹\\theta›",
+            "Sine", "sin ‹θ›", "\\sin ‹\\theta›",
             "Logarithm", "log_b ‹x›", "\\log_b ‹x›",
         };
 

@@ -21,7 +21,7 @@ namespace Editor.Control.View
     /// handle on each column's right border and each row's bottom border resizes it by dragging
     /// (a double-click makes it auto again); between two star ones the drag moves share from one
     /// to the other. A button in the caret's cell opens merge and split, and one at the table's
-    /// corner its height. Each action is one command, one undo step.
+    /// corner its design (style and Word's options, TableStyle) and height. Each action is one command, one undo step.
     /// The keys reach every action but the drag (a part's menu sizes it): Alt+F10 in a cell, or
     /// on a picked table, moves the focus to the cell's button (the corner's for a picked table).
     /// Arrows go along the column lane (left to right: +, bar, +, ... +) and the row lane (top to
@@ -71,6 +71,10 @@ namespace Editor.Control.View
         private string menuTable;
         private string menuKind;
         private string menuId;
+
+        // The look (TableStyle.Text, "" for the default) Table design's tiles and ticks show, so a change by another seat
+        // redraws them (Restyle).
+        private string menuLook;
 
         // A drag of a resize handle: its kind, part, start, and the guide line it moves.
         private string dragKind;
@@ -562,10 +566,11 @@ namespace Editor.Control.View
                 add.SetAttribute("aria-label", add.GetAttribute("title"));
             }
 
-            var corner = this.Add("button", "ed-tt-corner", "table-menu", left - Lane, top - Lane, 16, 16);
-            corner.TextContent = "↕";
-            corner.SetAttribute("title", "Table height");
-            corner.SetAttribute("aria-haspopup", "menu");
+            var corner = this.Add("button", "ed-tt-corner", "table-menu", left - Lane - 2, top - Lane - 2, 20, 20);
+            corner.TextContent = "▦";
+            corner.SetAttribute("title", "Table design: style, options and height");
+            corner.SetAttribute("aria-label", "Table design");
+            corner.SetAttribute("aria-haspopup", "dialog");
 
             var cell = this.keyTable != null ? this.KeyCell() : this.CaretCell();
             if (cell != null && cell.Closest("[data-test=object]") == island)
@@ -579,7 +584,9 @@ namespace Editor.Control.View
                 more.SetAttribute("aria-haspopup", "menu");
             }
 
+            this.Restyle();
             if (this.menuKind != null) this.PlaceMenu();
+            this.Expanded();
 
             // The redraw took the focused tool away: the focus goes to the one drawn in its place.
             if (this.keyTable != null && this.keyTable == this.table && !this.menu.Contains(Window.Instance.Document.ActiveElement)) this.FocusKeyTool();
@@ -847,6 +854,11 @@ namespace Editor.Control.View
             this.menuId = id;
             this.menu.InnerHTML = "";
             this.menu.RemoveAttribute("hidden");
+
+            // Table design holds tiles, ticks and a number, as Word's ribbon tab does: a dialog of plain controls, not a
+            // menu. The column, row and cell popups are menus of commands.
+            this.menu.SetAttribute("role", kind == "table" ? "dialog" : "menu");
+            this.menu.SetAttribute("aria-label", kind == "table" ? "Table design" : kind == "col" ? "Column" : kind == "row" ? "Row" : "Cell");
             var struck = kind != "cell" && kind != "table" && this.grid.Struck.IndexOf(id) >= 0;
             if (kind == "col")
             {
@@ -872,12 +884,34 @@ namespace Editor.Control.View
             }
             else
             {
+                this.Styling();
                 this.Sizing("Table height", false);
             }
 
             this.PlaceMenu();
+            this.Expanded();
             var first = this.menu.QuerySelector("button");
             if (first != null) DomShims.FocusStill(first);
+        }
+
+        // The button that opens the open menu (a column's or row's bar, the cell's button, the corner); null for none.
+        private Element Opener()
+        {
+            if (this.menuKind == null) return null;
+            return this.menuKind == "col" || this.menuKind == "row" ? this.BarOf(this.menuKind, this.menuId)
+                : this.layer.QuerySelector(this.menuKind == "cell" ? "[data-test=table-cell-menu]" : "[data-test=table-menu]");
+        }
+
+        // Each opener's aria-expanded: true only on the one whose menu is open.
+        private void Expanded()
+        {
+            var open = this.Opener();
+            var openers = this.layer.QuerySelectorAll("[aria-haspopup]");
+            for (var i = 0; i < openers.Length; i++)
+            {
+                var opener = openers[i].As<Element>();
+                opener.SetAttribute("aria-expanded", opener == open ? "true" : "false");
+            }
         }
 
         private void MenuItem(string test, string label)
@@ -895,6 +929,113 @@ namespace Editor.Control.View
         {
             this.MenuItem("table-accept", "Accept the deletion");
             this.MenuItem("table-keep", "Keep it");
+        }
+
+        // The table's design (Word's Table Design): a tile per style, each a small table drawn in
+        // that style with the table's options, and Word's Table Style Options as ticks.
+        private void Styling()
+        {
+            var document = Window.Instance.Document;
+            var props = this.TableProps();
+            var group = document.CreateElement("div");
+            group.ClassName = "ed-tt-styles";
+            group.SetAttribute("role", "group");
+            group.SetAttribute("aria-label", "Table style");
+            var title = document.CreateElement("span");
+            title.ClassName = "ed-tt-size-label";
+            title.TextContent = "Table style";
+            group.AppendChild(title);
+            for (var s = 0; s < TableStyle.Styles.Length; s++)
+            {
+                var style = TableStyle.Styles[s];
+                var button = document.CreateElement("button");
+                button.SetAttribute("type", "button");
+                button.SetAttribute("data-test", "table-style-" + style);
+                button.ClassName = "ed-tt-style";
+                button.SetAttribute("title", TableStyle.Names[s]);
+                button.SetAttribute("aria-pressed", TableStyle.StyleOf(props) == style ? "true" : "false");
+                var value = TableStyle.StyleValue(style);
+                button.AppendChild(Swatch(props.With(TableStyle.Key, value == "" ? null : value)));
+                var name = document.CreateElement("span");
+                name.TextContent = TableStyle.Names[s];
+                button.AppendChild(name);
+                group.AppendChild(button);
+            }
+
+            this.menu.AppendChild(group);
+            var options = document.CreateElement("div");
+            options.ClassName = "ed-tt-options";
+            options.SetAttribute("role", "group");
+            options.SetAttribute("aria-label", "Table style options");
+            for (var o = 0; o < TableStyle.Options.Length; o++)
+            {
+                var button = document.CreateElement("button");
+                button.SetAttribute("type", "button");
+                button.SetAttribute("role", "checkbox");
+                button.SetAttribute("data-test", "table-option-" + TableStyle.Words[o]);
+                button.ClassName = "ed-tt-item ed-tt-check";
+                button.SetAttribute("aria-checked", TableStyle.On(props, o) ? "true" : "false");
+                button.TextContent = TableStyle.OptionNames[o];
+                options.AppendChild(button);
+            }
+
+            this.menu.AppendChild(options);
+            this.menuLook = TableStyle.Text(props) ?? "";
+        }
+
+        // The open Table design's tiles and ticks as the table is now, when another seat changed its style or options: in
+        // place, so the focus and a height being typed stay, and a tick's toggle agrees with what it shows.
+        private void Restyle()
+        {
+            if (this.menuKind != "table") return;
+            var props = this.TableProps();
+            var look = TableStyle.Text(props) ?? "";
+            if (look == this.menuLook) return;
+            this.menuLook = look;
+            for (var s = 0; s < TableStyle.Styles.Length; s++)
+            {
+                var button = this.menu.QuerySelector("[data-test=table-style-" + TableStyle.Styles[s] + "]");
+                if (button == null) continue;
+                var value = TableStyle.StyleValue(TableStyle.Styles[s]);
+                button.SetAttribute("aria-pressed", TableStyle.StyleOf(props) == TableStyle.Styles[s] ? "true" : "false");
+                button.ReplaceChild(Swatch(props.With(TableStyle.Key, value == "" ? null : value)), button.FirstChild);
+            }
+
+            for (var o = 0; o < TableStyle.Options.Length; o++)
+            {
+                var button = this.menu.QuerySelector("[data-test=table-option-" + TableStyle.Words[o] + "]");
+                if (button != null) button.SetAttribute("aria-checked", TableStyle.On(props, o) ? "true" : "false");
+            }
+        }
+
+        // A small table of 4 rows and 3 columns in a table's look, for a style's tile.
+        private static Element Swatch(Props props)
+        {
+            var document = Window.Instance.Document;
+            var table = document.CreateElement("table");
+            table.ClassName = "ed-tt-swatch";
+            table.SetAttribute("aria-hidden", "true");
+            for (var r = 0; r < 4; r++)
+            {
+                var row = document.CreateElement("tr");
+                for (var c = 0; c < 3; c++)
+                {
+                    var cell = document.CreateElement("td");
+                    cell.SetAttribute("style", TableStyle.Cell(props, r, c, 4, false));
+                    row.AppendChild(cell);
+                }
+
+                table.AppendChild(row);
+            }
+
+            return table;
+        }
+
+        // The props of the menu's table, as its holder's flow holds them.
+        private Props TableProps()
+        {
+            var island = this.Find(this.Holder(this.menuTable), this.menuTable);
+            return island == null ? Props.Empty : island.Props;
         }
 
         // The size controls: Auto, Fixed (px) and, for a column or row, Star (a share), with the number.
@@ -1020,6 +1161,10 @@ namespace Editor.Control.View
                 return;
             }
 
+            // A style or an option keeps the menu open, so the next can be tried.
+            var path = this.Holder(this.menuTable);
+            for (var s = 0; s < TableStyle.Styles.Length; s++) if (test == "table-style-" + TableStyle.Styles[s]) this.Apply(path, TableStyle.Key, TableStyle.StyleValue(TableStyle.Styles[s]));
+            for (var o = 0; o < TableStyle.Options.Length; o++) if (test == "table-option-" + TableStyle.Words[o]) this.Apply(path, TableStyle.Options[o], TableStyle.OptionValue(o, !TableStyle.On(this.TableProps(), o)));
             if (test == "table-size-auto") this.Resize(null);
             if (test == "table-size-px") this.Resize(Kind(this.CurrentSize()) == "px" ? this.CurrentSize() : Px(this.Measured()));
             if (test == "table-size-star") this.Resize(Kind(this.CurrentSize()) == "star" ? this.CurrentSize() : "1*");
@@ -1039,7 +1184,28 @@ namespace Editor.Control.View
             if (evt.Key == "Escape")
             {
                 evt.PreventDefault();
+                // Table design is a dialog: opened by a click, Esc puts the focus back on its corner button, in the
+                // keys' mode as Alt+F10 would (PR #284 round 3); with no corner left, on the text.
+                var design = this.keyTable == null && this.menuKind == "table" && this.Opener() != null ? this.menuTable ?? this.table : null;
                 this.CloseMenu();
+                if (design != null)
+                {
+                    this.keyTable = design;
+                    this.keyTool = "table-menu";
+                    this.keyLane = "corner";
+                    this.keyIndex = 0;
+
+                    // A caret in one of its cells is where a second Esc goes back to, as after Alt+F10 (PR #284 round 4).
+                    var host = this.view.HostFor(this.session.Selection.Path);
+                    var cell = host == null || host == this.surface ? null : host;
+                    if (cell != null && cell.Closest("[data-test=object]") == this.Island(design))
+                    {
+                        this.keyRow = cell.GetAttribute("data-row");
+                        this.keyCol = cell.GetAttribute("data-col");
+                        this.keySel = this.session.Selection;
+                    }
+                }
+
                 if (this.keyTable != null) this.FocusKeyTool();
                 else DomShims.FocusStill(this.surface);
                 return;
@@ -1069,7 +1235,9 @@ namespace Editor.Control.View
             var at = 0;
             for (var i = 0; i < items.Length; i++) if (items[i].As<Element>() == target) at = i;
             var next = edge ? (evt.Key == "Home" ? 0 : items.Length - 1) : (at + step + items.Length) % items.Length;
-            DomShims.FocusStill(items[next].As<Element>());
+
+            // A plain focus: the menu scrolls it into view when the window is shorter than the menu.
+            items[next].As<Element>().Focus();
         }
 
         // The typed number, in the part's kind (auto becomes px). A number the size rules refuse says so.
@@ -1094,19 +1262,29 @@ namespace Editor.Control.View
         // Sets the menu's part's size, or the table's height, and redraws the menu for it.
         private void Resize(string size)
         {
+            var key = this.menuKind == "table" ? TableGrid.HeightKey : TableGrid.SizeKey;
+            var path = this.menuKind == "table" ? this.Holder(this.menuTable) : this.TablePath(this.menuTable);
+            this.Apply(path, key, size ?? "");
+        }
+
+        // Sets a prop of the menu's part (in the flow at path; "" takes it off), and redraws the menu for it.
+        private void Apply(string path, string key, string value)
+        {
             // The control that had the focus has it again in the new menu.
             var active = Window.Instance.Document.ActiveElement;
             var focus = active != null && this.menu.Contains(active) ? active.GetAttribute("data-test") : null;
-            var key = this.menuKind == "table" ? TableGrid.HeightKey : TableGrid.SizeKey;
-            var path = this.menuKind == "table" ? this.Holder(this.menuTable) : this.TablePath(this.menuTable);
-            this.Run(Commands.Prop(path, this.menuId, key, size ?? ""));
+            var scrolled = this.menu.ScrollTop;
+            this.Run(Commands.Prop(path, this.menuId, key, value));
             var kind = this.menuKind;
             var id = this.menuId;
             this.Refresh();
             this.menuKind = null;
             this.OpenMenu(kind, id);
+
+            // A menu taller than the window scrolls: the new one where the old one was, and the control in view.
+            this.menu.ScrollTop = scrolled;
             var again = focus == null ? null : this.menu.QuerySelector("[data-test=" + focus + "]");
-            if (again != null) DomShims.FocusStill(again);
+            if (again != null) again.Focus();
         }
 
         private void CloseMenu()
@@ -1117,13 +1295,13 @@ namespace Editor.Control.View
             this.menuTable = null;
             this.menu.InnerHTML = "";
             this.menu.SetAttribute("hidden", "");
+            this.Expanded();
         }
 
-        // Under its bar or button, kept in the window.
+        // Under its bar or button, kept in the window: CSS caps its height to the window's and it scrolls past that.
         private void PlaceMenu()
         {
-            var anchor = this.menuKind == "col" || this.menuKind == "row" ? this.BarOf(this.menuKind, this.menuId)
-                : this.layer.QuerySelector(this.menuKind == "cell" ? "[data-test=table-cell-menu]" : "[data-test=table-menu]");
+            var anchor = this.Opener();
             if (anchor == null)
             {
                 this.CloseMenu();

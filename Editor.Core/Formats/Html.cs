@@ -134,6 +134,7 @@ namespace Editor.Core.Formats
                 var depth = tag == null ? 0 : level;
                 var keep = quote != quoted ? 0 : Math.Min(lists.Count, depth);
                 if (keep > 0 && keep == depth && lists[keep - 1] != tag) keep--;
+                if (depth == 1 && shape.Get(SpecTable.Restart) != null) keep = 0;
                 for (; lists.Count > keep; lists.RemoveAt(lists.Count - 1)) lines.Add(Close(lists[lists.Count - 1]));
                 if (quote != quoted) lines.Add(quote ? "<blockquote>" : "</blockquote>");
                 quoted = quote;
@@ -169,7 +170,7 @@ namespace Editor.Core.Formats
                 }
 
                 var table = doc != null && outer == "p" && only >= 0 && flow.Items[only].Type == TableGrid.Type && !specs.IsHidden(flow.Items[only].Props) ? flow.Items[only] : null;
-                var element = table == null ? null : this.Table(doc, flow.Path + "/" + table.Id, specs);
+                var element = table == null ? null : this.Table(doc, flow.Path + "/" + table.Id, table.Props, specs, tables);
                 if (element != null)
                 {
                     map.Add(only);
@@ -335,12 +336,15 @@ namespace Editor.Core.Formats
             return "<img src=\"" + Escaped(src, true) + "\"" + (alt == null ? "" : " alt=\"" + Escaped(alt, true) + "\"") + (width == null ? "" : " width=\"" + Escaped(width, true) + "\"") + ">";
         }
 
-        // A table as a table element, or null for one with no row or column that shows.
-        private string Table(Doc doc, string table, SpecTable specs)
+        // A table as a table element, or null for one with no row or column that shows. Its style
+        // rides in data-table-style (TableStyle.Text), and Grid as Word's own class; in a copy
+        // (looks) each cell carries its look inline, as Word keeps a pasted table's cells.
+        private string Table(Doc doc, string table, Props props, SpecTable specs, bool looks)
         {
             var grid = TableGrid.Of(doc, table, specs);
             if (grid.Rows.Count == 0 || grid.Cols.Count == 0) return null;
-            var text = "<table>";
+            var style = TableStyle.Text(props);
+            var text = "<table" + (TableStyle.StyleOf(props) == TableStyle.Grid ? " class=\"MsoTableGrid\"" : "") + (style == null ? "" : " data-table-style=\"" + style + "\"") + ">";
             for (var r = 0; r < grid.Rows.Count; r++)
             {
                 text += "\n<tr>";
@@ -349,7 +353,8 @@ namespace Editor.Core.Formats
                     if (grid.Down(r, c) == 0) continue;
                     var cell = TableGrid.Find(doc, TableGrid.Cell(table, grid.Rows[r], grid.Cols[c]));
                     var span = (grid.Right(r, c) > 1 ? " colspan=\"" + grid.Right(r, c) + "\"" : "") + (grid.Down(r, c) > 1 ? " rowspan=\"" + grid.Down(r, c) + "\"" : "");
-                    text += "<td" + span + ">" + (cell == null ? "" : this.Write(Slice(cell, 1, cell.Items.Count, specs), specs, doc, false).Text.Replace("\n", "")) + "</td>";
+                    var look = looks ? " style=\"" + TableStyle.Cell(props, r, c, grid.Rows.Count, true) + "\"" : "";
+                    text += "<td" + span + look + ">" + (cell == null ? "" : this.Write(Slice(cell, 1, cell.Items.Count, specs), specs, doc, looks).Text.Replace("\n", "")) + "</td>";
                 }
 
                 text += "</tr>";
@@ -397,11 +402,13 @@ namespace Editor.Core.Formats
         }
 
         // The ol tag of a numbered list value: a type for a counter but 1, Word's and the
-        // browser's; and the value itself in data-list for any suffix but ".", which html lacks.
+        // browser's; and the value itself in data-list for what html lacks: a suffix but ".", and legal numbering.
         private static string Ordered(string list)
         {
             var counter = SpecTable.CounterOf(list);
-            return "<ol" + (counter == "1" ? "" : " type=\"" + counter + "\"") + (SpecTable.SuffixOf(list) == "." ? "" : " data-list=\"" + list + "\"") + ">";
+            var suffix = SpecTable.SuffixOf(list);
+            var plain = suffix == "." && list != SpecTable.Legal;
+            return "<ol" + (counter == "1" ? "" : " type=\"" + counter + "\"") + (plain ? "" : " data-list=\"" + list + "\"") + ">";
         }
 
         // The Title or Subtitle style a class names: the editor's own (title, subtitle) or Word's (MsoTitle,
@@ -673,6 +680,9 @@ namespace Editor.Core.Formats
             // The paragraph rows of the line: those of the block its first character is in.
             private Props shape = Props.Empty;
 
+            // A first-level ul or ol was entered: its first item, right after a list item, starts a list of its own.
+            private bool fresh;
+
             // How many del elements the walk is inside.
             private int deleted;
 
@@ -735,6 +745,7 @@ namespace Editor.Core.Formats
                     var isBlock = Has(Blocks, child.Name);
                     var inner = isBlock ? Shape(child, block) : block;
                     if (isBlock) this.End();
+                    if ((child.Name == "ul" || child.Name == "ol") && block.Get(SpecTable.List) == null) this.fresh = true;
                     var count = this.Items.Count;
                     var del = child.Name == "del" ? 1 : 0;
                     var space = Style(child.Attr("style"), "white-space");
@@ -753,7 +764,7 @@ namespace Editor.Core.Formats
                     if (isBlock) this.End();
                     this.deleted -= del;
                     this.kept -= keep;
-                    if (isBlock && this.Items.Count == count && Has(Lines, child.Name)) this.Items.Add(Item.OfBreak(inner));
+                    if (isBlock && this.Items.Count == count && Has(Lines, child.Name)) this.Items.Add(Item.OfBreak(this.Fresh(inner)));
                 }
             }
 
@@ -764,7 +775,7 @@ namespace Editor.Core.Formats
                 if (this.kept == 0 && this.line.Count > 0 && Space(this.line[this.line.Count - 1])) this.line.RemoveAt(this.line.Count - 1);
                 if (this.line.Count == 0) return;
 
-                this.Items.Add(Item.OfBreak(this.shape));
+                this.Items.Add(Item.OfBreak(this.Fresh(this.shape)));
                 for (var i = 0; i < this.line.Count; i++)
                 {
                     var clean = ParaText.Plain(ParaText.Clean(this.line[i].Text));
@@ -773,6 +784,29 @@ namespace Editor.Core.Formats
                 }
 
                 this.line.Clear();
+            }
+
+            // A paragraph's shape, with SpecTable.Restart when it is the first item, empty or not (bare or a br), of a
+            // first-level ul or ol that follows a list of its value (PR #284 rounds 5 and 6).
+            private Props Fresh(Props shape)
+            {
+                if (!this.fresh || shape.Get(SpecTable.List) == null || shape.Get(SpecTable.Level) != null) return shape;
+                this.fresh = false;
+                return this.TopAbove() == shape.Get(SpecTable.List) ? shape.With(SpecTable.Restart, SpecTable.On) : shape;
+            }
+
+            // The value of the first-level list item of the list the paragraphs read so far end in; null when the last
+            // paragraph is no list item.
+            private string TopAbove()
+            {
+                for (var i = this.Items.Count - 1; i >= 0; i--)
+                {
+                    if (this.Items[i].Kind != ItemKind.Break) continue;
+                    var list = this.Items[i].Props.Get(SpecTable.List);
+                    if (list == null || this.Items[i].Props.Get(SpecTable.Level) == null) return list;
+                }
+
+                return null;
             }
 
             // Text joins the line: a run of ASCII whitespace is one space, with the look of its
@@ -805,7 +839,7 @@ namespace Editor.Core.Formats
                 Equations(this.parse(MathTex.OpenTags(comment.Substring(open + 1, close - open - 1))), maths);
                 for (var m = 0; m < maths.Count; m++)
                 {
-                    if (maths[m] == null) return false;
+                    if (maths[m] == null || Ordinal.Trim(maths[m]).Length == 0) return false;
                 }
 
                 for (var m = 0; m < maths.Count; m++)
@@ -918,7 +952,17 @@ namespace Editor.Core.Formats
 
                 this.End();
                 this.Items.Add(Item.OfBreak(block));
-                this.Items.Add(Item.OfObject(null, TableGrid.Type, Props.Empty, source));
+                this.Items.Add(Item.OfObject(null, TableGrid.Type, Styled(node), source));
+            }
+
+            // A table element's style: its data-table-style (TableStyle.Read), else Grid for Word's Table Grid (the class
+            // token MsoTableGrid, classes split on HTML whitespace), else the default.
+            private static Props Styled(IMarkupNode table)
+            {
+                var style = table.Attr("data-table-style");
+                if (style != null) return TableStyle.Read(Props.Empty, style);
+                var named = " " + (table.Attr("class") ?? "").Replace("\t", " ").Replace("\n", " ").Replace("\f", " ").Replace("\r", " ") + " ";
+                return Ordinal.IndexOf(named, " MsoTableGrid ", 0) >= 0 ? TableStyle.Read(Props.Empty, TableStyle.Grid) : Props.Empty;
             }
 
             // A cell's content as its code: its blocks, read as a Read reads them, objects and nested tables too.
@@ -954,7 +998,7 @@ namespace Editor.Core.Formats
             {
                 var count = this.Items.Count;
                 this.End();
-                if (this.Items.Count == count) this.Items.Add(Item.OfBreak(block));
+                if (this.Items.Count == count) this.Items.Add(Item.OfBreak(this.Fresh(block)));
             }
 
             // The look an element gives its text: bold for b and strong, italic for i and em,

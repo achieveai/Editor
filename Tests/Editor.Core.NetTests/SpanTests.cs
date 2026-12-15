@@ -39,7 +39,7 @@ namespace Editor.Core.NetTests
             room.AllRead("Hello!¶", 2);
 
             a.Select(new Sel(new Pos(Doc.Body, 8, Bias.Before), new Pos(Doc.Body, 9, Bias.Before)));
-            Assert.Equal(table, a.Copy().Text);
+            Assert.Equal(table, TableTests.Unstyled(a.Copy().Text));
         }
 
         // A copy's plain text writes a table one line per row, its cells by tab, a
@@ -81,7 +81,7 @@ namespace Editor.Core.NetTests
             a.Html = new Html(AngleMarkup.Parse, Specs);
             a.Select(new Sel(new Pos(Doc.Body, 7, Bias.Before), new Pos(Doc.Body, 8, Bias.Before)));
             var copied = a.Copy();
-            Assert.Equal("<table>\n<tr><td></td><td><p>q</p></td></tr>\n</table>", copied.Text);
+            Assert.Equal("<table>\n<tr><td></td><td><p>q</p></td></tr>\n</table>", TableTests.Unstyled(copied.Text));
             Assert.Equal("\tq", copied.Content.Substring(1));
         }
 

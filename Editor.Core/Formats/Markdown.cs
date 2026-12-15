@@ -169,6 +169,10 @@ namespace Editor.Core.Formats
         // The comment line that holds the level of a paragraph that is no list item, right above it: "<!-- level: 2 -->".
         private const string LevelOpen = "<!-- level: ";
 
+        // A first-level list item that starts a list of its own (SpecTable.Restart): this comment line right above it.
+        // CommonMark ends a list at an HTML block, so any reader sees two lists.
+        private const string RestartLine = "<!-- list: restart -->";
+
         // The line that opens the resources block (Written.Resources), and a picture's label's start: "img-" and a
         // hash of its data (Label).
         internal const string ResourcesLine = "<!-- resources -->";
@@ -238,6 +242,37 @@ namespace Editor.Core.Formats
             }
 
             return count;
+        }
+
+        // The length of the comment that starts at plain[at]: to the end of its first -->, else of its opener.
+        private static int CommentLength(string plain, int at)
+        {
+            var close = Ordinal.IndexOf(plain, "-->", at + 4);
+            return close < 0 ? ListOpen.Length : close + 3 - at;
+        }
+
+        // Whether the text items from item i over count UTF-16 units all have item i's marks and link, with no object
+        // among them: the Markdown of that text is its characters alone, no tag inside. A space's emphasis item i lacks
+        // counts as none, since the writer opens no emphasis at a space (PR #284 round 5).
+        private static bool OneLook(Flow flow, int i, int end, int count, SpecTable specs)
+        {
+            var first = flow.Items[i].Props;
+            for (var j = i; j < end && count > 0; j++)
+            {
+                var item = flow.Items[j];
+                if (item.Kind == ItemKind.Object && !specs.IsHidden(item.Props)) return false;
+                if (!ParaText.IsText(item, specs)) continue;
+                if (item.Props.Get(SpecTable.Link) != first.Get(SpecTable.Link)) return false;
+                for (var m = 0; m < MarkKeys.Length; m++)
+                {
+                    var unwritten = m < Emphasis && item.Text == " " && first.Get(MarkKeys[m]) == null && item.Props.Get(SpecTable.Code) == null;
+                    if (item.Props.Get(MarkKeys[m]) != first.Get(MarkKeys[m]) && !unwritten) return false;
+                }
+
+                count -= item.Text.Length;
+            }
+
+            return true;
         }
 
         private static int MarkOf(string key)
@@ -348,7 +383,7 @@ namespace Editor.Core.Formats
                 var rule = !raw && one.Items.Count == 2 && one.Items[1].Type == Rule;
                 // So does a Display equation on lines of its own ($$, its LaTeX on lines, $$), which the writer writes on three.
                 var shown = !raw && one.Items.Count == 2 && one.Items[1].Type == Equation && one.Items[1].Props.Get(SpecTable.Display) != null;
-                var keep = !raw && (source.Length == 0 || rule || shown || (one.BlockAt.Count == 1 && one.Losses.Count == 0 && written.Losses.Count == 0 && (same || Alike(written.Text, normal) || Alike(Inlined(written), normal) || Spelled(written.Text, normal, one.Items, defs))));
+                var keep = !raw && (source.Length == 0 || rule || shown || (one.BlockAt.Count == 1 && one.Losses.Count == 0 && written.Losses.Count == 0 && (same || Alike(written.Text, normal) || Alike(Inlined(written), normal) || Spelled(written.Text, normal, one.Items, defs) || Restyled(written.Text, normal))));
                 for (var k = i; keep && k < end; k++) items.Add(parsed.Items[k]);
                 if (!keep) items.Add(Item.OfBreak(Props.Empty));
                 if (!keep) items.Add(Item.OfObject(null, Raw, Props.Empty.With(SpecTable.Locked, SpecTable.On), source));
@@ -360,6 +395,20 @@ namespace Editor.Core.Formats
 
         // True when the writer's text is the normal source but for a * where the source has a _
         // (it reads __ and _ as ** and *, and writes those). Null (a control character) is never.
+        // A table under a comment line whose style the writer spells otherwise ("style: grid" for its "style: grid
+        // header-row banded-rows", the options in another order, the default look spelled out, which it writes as no
+        // line): kept when that is all that differs and the comment names nothing the reader does not know
+        // (TableGrid.SameSizes). A save with no edit keeps the block's bytes; an edit writes the writer's line.
+        private static bool Restyled(string written, string normal)
+        {
+            var cut = normal == null || Ordinal.IndexOf(normal, SizesOpen, 0) != 0 ? -1 : normal.IndexOf('\n');
+            if (cut < SizesOpen.Length + 3 || normal.Substring(cut - 3, 3) != "-->") return false;
+            var mine = Ordinal.IndexOf(written, SizesOpen, 0) == 0 ? written.IndexOf('\n') : -1;
+            var rest = mine < 0 ? written : written.Substring(mine + 1);
+            var own = mine < SizesOpen.Length + 3 ? "" : written.Substring(SizesOpen.Length, mine - 3 - SizesOpen.Length);
+            return Alike(rest, normal.Substring(cut + 1)) && TableGrid.SameSizes(normal.Substring(SizesOpen.Length, cut - 3 - SizesOpen.Length), own);
+        }
+
         private static bool Alike(string written, string normal)
         {
             if (normal == null || written.Length != normal.Length) return false;
@@ -397,8 +446,10 @@ namespace Editor.Core.Formats
         }
 
         // A block's text with the spellings Spelled allows made one: each code span as its text
-        // (less the padding the reader drops) between \u0001 and \u0002, a _ or a \_ as *, and a
-        // span that ends at a \ line break and opens again right after it as one span.
+        // (less the padding the reader drops) between \u0001 and \u0002, a _ or a \_ as *, a \& as &
+        // (an older writer escaped every &#, so a file's \&#x; stays editable; Spelled's read check keeps
+        // \&#50; apart from the digit), a \< that starts a list or style comment as < (the writer escapes a typed one), and a span that ends at a \ line break and opens again right after
+        // it as one span.
         private static string Spelling(string text)
         {
             var spelled = new Chunks();
@@ -417,7 +468,8 @@ namespace Editor.Core.Formats
 
                 if (text[i] == '\\' && i + 1 < text.Length)
                 {
-                    spelled.Add(text[i + 1] == '_' ? "*" : text.Substring(i, 2));
+                    var comment = Ordinal.At(text, ListOpen, i + 1) || Ordinal.At(text, StyleOpen, i + 1);
+                    spelled.Add(text[i + 1] == '_' ? "*" : text[i + 1] == '&' || comment ? text.Substring(i + 1, 1) : text.Substring(i, 2));
                     i++;
                     continue;
                 }
@@ -439,8 +491,8 @@ namespace Editor.Core.Formats
         {
             var lines = source.Split('\n');
 
-            // A paragraph's level comment is the writer's own line, above the block's own lines.
-            if (lines.Length > 1 && LevelIn(lines[0]) != null)
+            // A paragraph's level comment, and a list's restart line, are the writer's own lines, above the block's own lines.
+            if (lines.Length > 1 && (LevelIn(lines[0]) != null || lines[0] == RestartLine))
             {
                 var rest = Normal(source.Substring(lines[0].Length + 1), continues);
                 return rest == null ? null : lines[0] + "\n" + rest;
@@ -634,6 +686,8 @@ namespace Editor.Core.Formats
             var sizedAt = 0;
             string level = null;
             var levelAt = 0;
+            var restart = false;
+            var restartAt = 0;
 
             // hard: the open text's last line ended in two spaces, a line break (CommonMark).
             var hard = false;
@@ -659,6 +713,15 @@ namespace Editor.Core.Formats
                 {
                     level = LevelIn(line);
                     levelAt = at;
+                    at += line.Length + 1;
+                    continue;
+                }
+
+                // A list that starts anew: its comment line right above a first-level list item ("- - -" is a line).
+                if (open == null && line == RestartLine && IsList(new Markers(next).Shape) && new Markers(next).Shape.Get(SpecTable.Level) == null && !IsBreakLine(next))
+                {
+                    restart = true;
+                    restartAt = at;
                     at += line.Length + 1;
                     continue;
                 }
@@ -782,7 +845,18 @@ namespace Editor.Core.Formats
                     var joint = slashes % 2 == 1 || hard ? ParaText.Line : " ";
                     if (slashes % 2 == 1) open = open.Substring(0, open.Length - 1);
                     while (hard && open.Length > 0 && open[open.Length - 1] == ' ') open = open.Substring(0, open.Length - 1);
-                    open += joint + (file ? Ordinal.Trim(line) : line.Substring(0, length));
+                    var joined = file ? Ordinal.Trim(line) : line.Substring(0, length);
+
+                    // A list item's style comment ends its last line (Style), so after a line break it ends a later one.
+                    var shape = items[items.Count - 1].Kind == ItemKind.Break ? items[items.Count - 1].Props : Props.Empty;
+                    var styled = IsList(shape) ? StyleAt(joined, 0, shape.Get(SpecTable.List)) : -1;
+                    if (styled >= 0)
+                    {
+                        items[items.Count - 1] = Item.OfBreak(shape.With(SpecTable.List, joined.Substring(styled + ListOpen.Length, joined.Length - 4 - styled - ListOpen.Length)));
+                        joined = styled == 0 ? "" : joined.Substring(0, styled - 1);
+                    }
+
+                    open += joint + joined;
                 }
                 else
                 {
@@ -790,9 +864,10 @@ namespace Editor.Core.Formats
                     open = null;
                     if (i == 0 || length > 0)
                     {
-                        blockAt.Add(level != null ? levelAt : at);
-                        items.Add(Item.OfBreak(level != null ? head.Shape.With(SpecTable.Level, level) : head.Shape));
+                        blockAt.Add(level != null ? levelAt : restart ? restartAt : at);
+                        items.Add(Item.OfBreak(level != null ? head.Shape.With(SpecTable.Level, level) : restart ? head.Shape.With(SpecTable.Restart, SpecTable.On) : head.Shape));
                         level = null;
+                        restart = false;
                         if (head.Shape.Get(SpecTable.Heading) != null) Inline(head.Rest, items, losses);
                         else if (head.Marked ? head.Rest.Length > 0 : plain) open = head.Rest;
                     }
@@ -1035,7 +1110,7 @@ namespace Editor.Core.Formats
                         unit++;
                         var source = doc == null && item.Text != null ? item.Text : item.Type == TableGrid.Type ? TableGrid.Source(doc, flow.Path + "/" + item.Id, specs, Shows) : ParaText.Source(doc, flow.Path, item, specs);
                         var apart = !alone && plain.Length > 1 && Prefix(shape).Length == 0 && item.Props.Get(SpecTable.Locked) != null;
-                        var form = Form(item, source, NextChar(flow, i, end, specs), alone, specs);
+                        var form = Form(item, source, alone, specs);
                         if (form == "---" && b == 0) form = "***";
                         if (form == null) Lose(losses, item.Type == Equation ? "equation" : item.Type == Note ? "notes" : item.Type, b + 1);
                         if (form == null) continue;
@@ -1183,11 +1258,21 @@ namespace Editor.Core.Formats
                     // is strikethrough), a ` a backtick follows or a code span's fence ends just before
                     // (either would read as a code span's fence), and a _
                     // that could open or close emphasis where it is written (snake_case stays).
-                    var tag = item.Text == "<" && (IsTag(plain, unit) >= 0 || Br(plain, unit) > 0);
+                    // So is one that starts a typed list or style comment, which the reader would take for the item's
+                    // style where it ends a line (after a line break too), but only when the comment has one look: a
+                    // mark inside it (<!-- **list**: x -->) writes its tags there, and the reader takes no such comment.
+                    var comment = (Ordinal.At(plain, ListOpen, unit) || Ordinal.At(plain, StyleOpen, unit)) && OneLook(flow, i, end, CommentLength(plain, unit), specs);
+                    var tag = item.Text == "<" && (IsTag(plain, unit) >= 0 || Br(plain, unit) > 0 || comment);
                     var tilde = item.Text == "~" && ((line.Length > 0 && line.At(line.Length - 1) == '~') || (unit + 1 < plain.Length && plain[unit + 1] == '~'));
                     var tick = item.Text == "`" && (i < ticks || (line.Length > 0 && line.At(line.Length - 1) == '`' && (line.Length < 2 || line.At(line.Length - 2) != '\\')));
                     var under = item.Text == "_" && Flanking(line.Length > 0 ? line.At(line.Length - 1) : ' ', After(flow, i, end, specs)) != 0;
-                    line.Add(coded ? item.Text : tag || tilde || tick || under ? "\\" + item.Text : Escaped(item.Text, lead && (!titled || item.Text == "<"), number && !titled));
+
+                    // A & that starts a digit's reference (&#50;) is escaped, so it never reads as that digit; any other &
+                    // stays as typed (&#x; is text). A digit right after an equation's closing $ is written as its
+                    // reference (&#50; for 2): a $ a digit follows closes no math.
+                    var amp = item.Text == "&" && IsDigitReference(plain, unit);
+                    var cited = !coded && delims.Count > 0 && delims[delims.Count - 1] == line.Length - 1 && Digits.IndexOf(item.Text[0]) >= 0;
+                    line.Add(coded ? item.Text : cited ? "&#" + ((int)item.Text[0]).ToString() + ";" : tag || tilde || tick || under || amp ? "\\" + item.Text : Escaped(item.Text, lead && (!titled || item.Text == "<"), number && !titled));
                     number = (lead || number) && Digits.IndexOf(item.Text[0]) >= 0;
                     lead = lead && item.Text == " ";
                     map.Add(i);
@@ -1207,6 +1292,7 @@ namespace Editor.Core.Formats
                 var level = IsList(shape) ? 1 : SpecTable.LevelOf(shape.Get(SpecTable.Level));
                 if (level > 1 && whole) Lose(losses, "indent", b + 1);
                 else if (level > 1) block = LevelOpen + SpecTable.LevelValue(level) + " -->\n" + block;
+                if (IsList(shape) && shape.Get(SpecTable.Level) == null && shape.Get(SpecTable.Restart) != null && !whole) block = RestartLine + "\n" + block;
                 text.Add((b == 0 ? "" : unclosed + "\n\n") + block);
                 unclosed = Unclosed(block, b == 0);
             }
@@ -1318,6 +1404,18 @@ namespace Editor.Core.Formats
         private static bool IsList(Props shape)
         {
             return SpecTable.IsList(shape.Get(SpecTable.List));
+        }
+
+        // Where a list item's style comment (Style) starts in line, at or after at: one that ends the line, after a space
+        // or right at at, whose style fits the list the item's marker gives (numbered for a numbered item, a bullet style
+        // for a bullet). The last such comment: a typed one before it is text (the writer escapes its <). -1 for none.
+        private static int StyleAt(string line, int at, string marked)
+        {
+            var open = -1;
+            for (var next = Ordinal.IndexOf(line, ListOpen, at); next >= 0; next = Ordinal.IndexOf(line, ListOpen, next + 1)) open = next;
+            var style = open >= at && open + ListOpen.Length <= line.Length - 4 && Ordinal.IndexOf(line, " -->", open) == line.Length - 4 ? line.Substring(open + ListOpen.Length, line.Length - 4 - open - ListOpen.Length) : null;
+            var fits = SpecTable.Ordered(marked) ? SpecTable.Ordered(style) : marked == "bullet" && SpecTable.IsBullet(style);
+            return fits && (open == at || line[open - 1] == ' ') ? open : -1;
         }
 
         // The closing line, after a line feed, that a block leaves its last fence open without; "" for
@@ -1563,18 +1661,18 @@ namespace Editor.Core.Formats
         }
 
         // An object's Markdown, or null when the text cannot hold it. An equation whose source
-        // the reader would read back the same: not empty, no space at its ends, no $, no \ at its
-        // end, and no digit as the next character; a Display one alone in a paragraph with no markers is $$, its source
+        // the reader would read back the same: not empty, no space at its ends, no $ and no \ at its
+        // end (a digit after it is written as its reference); a Display one alone in a paragraph with no markers is $$, its source
         // and $$ on lines of their own, when its source holds no $$. A horizontal line alone in such a paragraph. A SMILES alone in a paragraph with no markers,
         // with a source of one line and no backtick. An image with a safe src. A table alone in
         // such a paragraph, with a row and a column. A note never. A locked object (raw) is its source.
-        private static string Form(Item item, string source, string next, bool alone, SpecTable specs)
+        private static string Form(Item item, string source, bool alone, SpecTable specs)
         {
             if (item.Props.Get(SpecTable.Locked) != null) return source != null && source.Length > 0 ? source : null;
             if (item.Type == TableGrid.Type) return alone && source != null ? Pipe(source, specs) ?? HtmlTable(source, specs) : null;
             var last = source.Length > 0 ? source[source.Length - 1] : ' ';
             if (item.Type == Equation && alone && item.Props.Get(SpecTable.Display) != null && Ordinal.Trim(source).Length > 0 && Ordinal.IndexOf(source, "$$", 0) < 0) return "$$\n" + source + "\n$$";
-            if (item.Type == Equation && source.Length > 0 && source[0] != ' ' && last != ' ' && last != '\\' && source.IndexOf('$') < 0 && (next.Length == 0 || Digits.IndexOf(next[0]) < 0)) return "$" + source + "$";
+            if (item.Type == Equation && source.Length > 0 && source[0] != ' ' && last != ' ' && last != '\\' && source.IndexOf('$') < 0) return "$" + source + "$";
             if (item.Type == Smiles && alone && source.Length > 0 && source.IndexOf('`') < 0) return Fence + "\n" + source + "\n```";
             if (item.Type == Rule) return alone ? "---" : null;
             var src = item.Props.Get("src");
@@ -1857,13 +1955,6 @@ namespace Editor.Core.Formats
             return cells.Count > 0;
         }
 
-        // The first visible character after item i of the paragraph, past any objects; "" for none.
-        private static string NextChar(Flow flow, int i, int end, SpecTable specs)
-        {
-            for (var j = i + 1; j < end; j++) if (ParaText.IsText(flow.Items[j], specs)) return flow.Items[j].Text;
-            return "";
-        }
-
         // The line that closes display math opened at line i: i itself for $$x$$ on one line, else the next line of only
         // $$ before a blank line, with a line between; -1 when line i opens none.
         private static int DisplayEnd(string[] lines, int i)
@@ -2096,6 +2187,16 @@ namespace Editor.Core.Formats
                     close = -1;
                 }
 
+                // A digit's reference (&#48; to &#57;) is that digit: the writer's form of one right after an equation.
+                if (IsDigitReference(text, i))
+                {
+                    units.Add(Digits.Substring(((text[i + 2] - '0') * 10) + text[i + 3] - '0' - 48, 1));
+                    links.Add(link);
+                    dollar = false;
+                    i += 5;
+                    continue;
+                }
+
                 var token = IsToken(text, i);
                 for (var k = tokens.Count; k < units.Count; k++) tokens.Add(-1);
                 for (var k = flanks.Count; k < units.Count; k++) flanks.Add(0);
@@ -2296,6 +2397,15 @@ namespace Editor.Core.Formats
             return IsEscape(text, i) ? 2 : token < 0 ? 1 : token % 2 == 0 ? MarkOpens[token / 2].Length : MarkShuts[token / 2].Length;
         }
 
+        // &#48; to &#57; at i: a digit's character reference.
+        private static bool IsDigitReference(string text, int i)
+        {
+            if (i + 4 >= text.Length || text[i] != '&' || text[i + 1] != '#' || text[i + 4] != ';') return false;
+            var tens = text[i + 2];
+            var ones = text[i + 3];
+            return (tens == '4' && (ones == '8' || ones == '9')) || (tens == '5' && ones >= '0' && ones <= '7');
+        }
+
         // A \ before ASCII punctuation, which stands for that character.
         private static bool IsEscape(string text, int i)
         {
@@ -2370,13 +2480,10 @@ namespace Editor.Core.Formats
                 // An item's style comment ends its line (Style): it gives the style, numbered for a numbered item and a
                 // bullet style for a bullet.
                 var end = line.Length;
-                var open = Ordinal.IndexOf(line, ListOpen, at);
-                var style = open >= at && open + ListOpen.Length <= line.Length - 4 && Ordinal.IndexOf(line, " -->", open) == line.Length - 4 ? line.Substring(open + ListOpen.Length, line.Length - 4 - open - ListOpen.Length) : null;
-                var marked = shape.Get(SpecTable.List);
-                var fits = SpecTable.Ordered(marked) ? SpecTable.Ordered(style) : marked == "bullet" && SpecTable.IsBullet(style);
-                if (fits && (open == at || line[open - 1] == ' '))
+                var open = StyleAt(line, at, shape.Get(SpecTable.List));
+                if (open >= 0)
                 {
-                    shape = shape.With(SpecTable.List, style);
+                    shape = shape.With(SpecTable.List, line.Substring(open + ListOpen.Length, line.Length - 4 - open - ListOpen.Length));
                     end = open == at ? at : open - 1;
                 }
 

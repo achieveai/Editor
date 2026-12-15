@@ -63,6 +63,7 @@ namespace Editor.Control
         private readonly Element chemistry;
         private readonly Element line;
         private readonly Element bulletMenu;
+        private readonly Element multilevel;
         private readonly Element symbol;
         private readonly Element linkBox;
         private readonly Element linkInput;
@@ -74,6 +75,7 @@ namespace Editor.Control
         private readonly Action<Element, ElementEvent> linkBoxKey;
         private readonly Action<Element, ElementEvent> linkBlur;
         private readonly Action<Element, ElementEvent> hostKey;
+        private readonly Action<Element, ElementEvent> barKey;
         private readonly Action<Element, ElementEvent> picked;
         private readonly Action<ElementEvent> selectionChange;
         private readonly Action<Touched> changed;
@@ -117,13 +119,14 @@ namespace Editor.Control
                 if (next == null || !this.linkBox.Contains(next)) this.CloseLink(false);
             };
             this.hostKey = this.OnHostKey;
+            this.barKey = this.OnBarKey;
             this.picked = this.OnPicked;
             this.selectionChange = evt => this.RefreshSoon();
             this.changed = touched => this.RefreshSoon();
             this.resized = () => this.LayoutSoon();
 
             bar.SetAttribute("role", "toolbar");
-            bar.SetAttribute("aria-label", "Formatting");
+            bar.SetAttribute("aria-label", "Formatting (Alt+F10)");
             bar.ClassList.Add("ed-toolbar");
 
             var body = this.Group("undo", "Undo");
@@ -158,16 +161,19 @@ namespace Editor.Control
             rows = Box(body, "ed-rows");
             row = Box(rows, "ed-row");
             // Bullets is Word's split button: the icon turns bullets on and off, its ▾ opens the Bullet Library.
-            // Numbering's whole button opens the Numbering Library.
+            // Numbering's whole button opens the Numbering Library, and Multilevel List's the outlines (1. a. i., 1. 1.1.).
             var split = Box(row, "ed-split");
             this.bullets = Mini(this.Tool(split, "bullets", "Bullets", null, ToolbarIcons.Bullets, null, this.ToggleBullets), 8, true);
-            this.bulletMenu = this.Tool(split, "bullets-menu", "Bullet Library", null, null, null, this.OpenBullets);
+            this.bulletMenu = this.Tool(split, "bullets-menu", "Bullet Library", null, null, null, () => this.OpenBullets(this.bulletMenu));
             this.bulletMenu.ClassList.Add("ed-split-caret");
             this.bulletMenu.SetAttribute("aria-haspopup", "menu");
             Caret(this.bulletMenu);
-            this.list = Mini(this.Tool(row, "list", "Numbering", null, ToolbarIcons.Numbering, null, this.OpenNumbering), 9, false);
+            this.list = Mini(this.Tool(row, "list", "Numbering", null, ToolbarIcons.Numbering, null, () => this.OpenNumbering(this.list)), 9, false);
             Caret(this.list);
             this.list.SetAttribute("aria-haspopup", "menu");
+            this.multilevel = this.Tool(row, "multilevel", "Multilevel List", null, ToolbarIcons.Multilevel, null, () => this.OpenMultilevel(this.multilevel));
+            Caret(this.multilevel);
+            this.multilevel.SetAttribute("aria-haspopup", "menu");
             row = Box(rows, "ed-row");
             this.outdent = this.Tool(row, "outdent", "Outdent", "Shift+Tab", ToolbarIcons.Outdent, null, () => this.Run(Commands.Indent(-1)));
             this.Tool(row, "indent", "Indent", "Tab", ToolbarIcons.Indent, null, () => this.Run(Commands.Indent(1)));
@@ -304,6 +310,8 @@ namespace Editor.Control
 
             this.BuildSteps();
             editor.Host.Bind("keydown", this.hostKey);
+            editor.Host.SetAttribute("aria-keyshortcuts", "Alt+F10");
+            bar.Bind("keydown", this.barKey);
             Window.Instance.Document.AddEventListener("selectionchange", this.selectionChange);
             this.session.Changed += this.changed;
             this.observer = DomShims.ObserveSize(bar, this.resized);
@@ -353,6 +361,8 @@ namespace Editor.Control
             this.linkBox.UnBind("focusout", this.linkBlur);
             if (this.picker != null) this.picker.UnBind("change", this.picked);
             this.editor.Host.UnBind("keydown", this.hostKey);
+            this.editor.Host.RemoveAttribute("aria-keyshortcuts");
+            this.bar.UnBind("keydown", this.barKey);
             Window.Instance.Document.RemoveEventListener("selectionchange", this.selectionChange);
             this.session.Changed -= this.changed;
             DomShims.Unobserve(this.observer);
@@ -591,9 +601,43 @@ namespace Editor.Control
                 return;
             }
 
+            // Alt+F10 goes to the toolbar, as F10 goes to Word's ribbon: its first command that shows. In a cell, or on
+            // a picked table, the table's tools take the key first (TableTools) and this one leaves it.
+            if (evt.Key == "F10" && evt.AltKey && !evt.CtrlKey && !evt.MetaKey && !evt.ShiftKey && !evt.DefaultPrevented)
+            {
+                var first = this.FirstShown();
+                if (first == null) return;
+                evt.PreventDefault();
+                this.menu.Close(false);
+                first.Focus();
+                return;
+            }
+
             if (!(evt.CtrlKey || evt.MetaKey) || evt.Key.ToLowerCase() != "k") return;
             evt.PreventDefault();
             this.OpenLink();
+        }
+
+        // Escape on a command of the bar puts the focus back in the editor, at its selection. An open menu (on <body>) or
+        // the link box takes its own Escape first.
+        private void OnBarKey(Element element, ElementEvent evt)
+        {
+            if (evt.Key != "Escape" || evt.DefaultPrevented || this.menu.Opener != null || DomShims.Composing(evt)) return;
+            evt.PreventDefault();
+            this.editor.Focus();
+        }
+
+        // The bar's first enabled command that shows (one a step folded away takes no room).
+        private Element FirstShown()
+        {
+            for (var i = 0; i < this.buttons.Count; i++)
+            {
+                var button = this.buttons[i];
+                if (button.HasAttribute("disabled") || button.GetAttribute("aria-disabled") == "true" || DomShims.Width(button) <= 0) continue;
+                return button;
+            }
+
+            return null;
         }
 
         private void OpenLink()
@@ -736,6 +780,7 @@ namespace Editor.Control
             Flag(this.bullets, "aria-pressed", uniform && SpecTable.IsBullet(list));
             Flag(this.list, "aria-pressed", uniform && SpecTable.Ordered(list));
             this.list.SetAttribute("data-value", uniform ? list ?? "" : "");
+            this.multilevel.SetAttribute("data-value", list == null ? "" : OutlineValue(Commands.OutlineOf(flow, starts, first, specs)));
         }
 
         private bool Has(Flow flow, Sel sel, string key)

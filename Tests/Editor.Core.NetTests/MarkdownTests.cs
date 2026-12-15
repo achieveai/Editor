@@ -484,6 +484,71 @@ namespace Editor.Core.NetTests
             Assert.Equal("list=a.:p|list=I.:q|list=number:r", Shown(html.Read("<ol type=\"a\"><li>p</li></ol><ol style=\"list-style-type: upper-roman\"><li>q</li></ol><ol><li>r</li></ol>").Items));
         }
 
+        // Legal numbering (the Multilevel List's 1. 1.1. 1.1.1.): Markdown writes each item "1." with a legal comment, HTML
+        // an ol with data-list="legal"; both read back as the same document. Fails if either format drops legal, or HTML
+        // writes it as a plain ol (it would read back as 1. a. i.).
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void Legal_numbering_writes_and_reads_back_in_Markdown_and_HTML()
+        {
+            var doc = new Doc();
+            new SetOp(Doc.Body, 0, 1, SpecTable.List, SpecTable.Legal).Apply(doc, Specs, null);
+            new InsertOp(Doc.Body, 1, Item.Chars("Scope", Props.Empty)).Apply(doc, Specs, null);
+            Add(doc, Props.Empty.With(SpecTable.List, SpecTable.Legal).With(SpecTable.Level, "2"), "Terms", Props.Empty);
+            Add(doc, Props.Empty.With(SpecTable.List, SpecTable.Legal).With(SpecTable.Level, "3"), "Notice", Props.Empty);
+
+            var text = "1. Scope <!-- list: legal -->\n\n  1. Terms <!-- list: legal -->\n\n    1. Notice <!-- list: legal -->";
+            var written = Markdown.Write(doc.Open(Doc.Body), Specs);
+            Assert.Equal(text, written.Text);
+            Assert.Empty(written.Losses);
+            Assert.Equal(DocDump.Write(doc), DocDump.Write(Goldens.Rebuild(Markdown.Read(text).Items, Specs)));
+
+            var html = new Html(AngleMarkup.Parse, Specs);
+            var markup = html.Write(doc.Open(Doc.Body), Specs, doc).Text;
+            Assert.StartsWith("<ol data-list=\"legal\">\n<li>Scope</li>\n<ol data-list=\"legal\">", markup);
+            Assert.Equal(DocDump.Write(doc), DocDump.Write(Goldens.Rebuild(html.Read(markup).Items, Specs)));
+        }
+
+        // PR #284 review round 3 (thread at Commands.cs:653): a list that restarts right after one of its value writes a
+        // comment line right above its first item (CommonMark ends a list at an HTML block, so any reader sees two lists)
+        // and HTML two lists; both read the restart back. HTML marks none where the list above has another value.
+        // Fails if either format drops the restart, so the two lists join on the next open.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_list_that_restarts_writes_a_comment_line_and_two_html_lists_and_reads_back()
+        {
+            var text = "1. A\n\n1. B\n\n<!-- list: restart -->\n1. C\n\n1. D";
+            var doc = Goldens.Rebuild(Markdown.Read(text).Items, Specs);
+            var flow = doc.Open(Doc.Body);
+            Assert.Equal(SpecTable.On, flow.Items[ParaText.Head(flow, ParaText.Starts(flow, Specs)[2], Specs)].Props.Get(SpecTable.Restart));
+            Assert.Equal(text, Markdown.Write(flow, Specs).Text);
+
+            var html = new Html(AngleMarkup.Parse, Specs);
+            var markup = html.Write(flow, Specs, doc).Text;
+            Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(markup, "<ol>").Count);
+            Assert.Equal(DocDump.Write(doc), DocDump.Write(Goldens.Rebuild(html.Read(markup).Items, Specs)));
+
+            // PR #284 review round 5 (thread at Html.cs:779): an empty first item restarts its list as a full one does.
+            var empty = Goldens.Rebuild(html.Read("<ol><li>A</li></ol><ol><li></li><li>C</li></ol>").Items, Specs);
+            Assert.Equal("- on -", Restarts(empty));
+            Assert.Equal("- on -", Restarts(Goldens.Rebuild(html.Read(html.Write(empty.Open(Doc.Body), Specs, empty).Text).Items, Specs)));
+            // Round 6: so does one that holds only a br (Word's and Chrome's empty item).
+            Assert.Equal("- on -", Restarts(Goldens.Rebuild(html.Read("<ol><li>A</li></ol><ol><li><br></li><li>C</li></ol>").Items, Specs)));
+
+            var mixed = html.Read("<ul><li>A</li></ul><ol><li>C</li></ol>").Items;
+            Assert.DoesNotContain(mixed, item => item.Props.Get(SpecTable.Restart) != null);
+            Assert.Equal("- A\n\n1. C", Markdown.Write(Goldens.Rebuild(mixed, Specs).Open(Doc.Body), Specs).Text);
+        }
+
+        // Each paragraph's restart, "on" or "-", by spaces.
+        private static string Restarts(Doc doc)
+        {
+            var flow = doc.Open(Doc.Body);
+            var marks = new System.Collections.Generic.List<string>();
+            foreach (var start in ParaText.Starts(flow, Specs)) marks.Add(flow.Items[ParaText.Head(flow, start, Specs)].Props.Get(SpecTable.Restart) != null ? "on" : "-");
+            return string.Join(" ", marks);
+        }
+
         // The styles gallery's Title and Subtitle: heading values Markdown writes as a # and a ## heading with a style
         // comment at the line's end (before a list's), and HTML as an h1 and a p of class title and subtitle; HTML reads
         // Word's MsoTitle and MsoSubtitle too. Heading 4 to 6 are #### to ######. A style comment on the other level, or

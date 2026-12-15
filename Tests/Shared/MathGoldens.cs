@@ -34,6 +34,8 @@ namespace Editor.Tests.Shared
             "<math><mi>∞</mi><mo>×</mo><mtext>if x</mtext></math>", "\\infty\\times\\text{if x}",
             "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><semantics><mrow><mo fence=\"true\">(</mo><mtable rowspacing=\"0.16em\" columnalign=\"center center\" columnspacing=\"1em\"><mtr><mtd><mstyle scriptlevel=\"0\" displaystyle=\"false\"><mi>a</mi></mstyle></mtd><mtd><mstyle scriptlevel=\"0\" displaystyle=\"false\"><mi>b</mi></mstyle></mtd></mtr></mtable><mo fence=\"true\">)</mo></mrow><annotation encoding=\"application/x-tex\">x</annotation></semantics></math>", "\\begin{pmatrix}a&b\\end{pmatrix}",
             "<math><mmultiscripts><mi>x</mi></mmultiscripts></math>", null,
+            // A script that does not convert fails the whole equation, never reads as the base without it (#273 review).
+            "<math><msubsup><mi>x</mi><mi>i</mi><mmultiscripts><mi>y</mi></mmultiscripts></msubsup></math>", null,
 
             // A $ never reaches the LaTeX, so Markdown's $...$ can still hold it; text escapes what TeX would read.
             "<math><mi>$</mi><mn>5</mn></math>", "\\text{\\textdollar}5",
@@ -55,7 +57,13 @@ namespace Editor.Tests.Shared
             "<math><mtable intent=\":equations\" columnspacing=\"0pt\"><mtr><mtd><mi>𝑎</mi></mtd><mtd><mo>=</mo><mi>𝑏</mi></mtd></mtr><mtr><mtd></mtd><mtd><mo>=</mo><mi>𝑐</mi></mtd></mtr></mtable></math>", "\\begin{aligned}a&=b\\\\&=c\\end{aligned}",
             "<math><mtable intent=\":equations\" columnspacing=\"0pt\"><mtr><mtd><mi>𝑥</mi></mtd><mtd><mo>+</mo></mtd><mtd><mi>𝑦</mi></mtd><mtd><mo>=</mo><mn>1</mn></mtd></mtr></mtable></math>", "\\begin{alignedat}{2}x&+&y&=1\\end{alignedat}",
             "<math><mrow intent=\":fenced\"><mo>{</mo><mtable intent=\":equations\" columnspacing=\"0pt\"><mtr><mtd><mi>𝑥</mi></mtd><mtd><mo>=</mo><mn>1</mn></mtd></mtr><mtr><mtd><mi>𝑦</mi></mtd><mtd><mo>=</mo><mn>2</mn></mtd></mtr></mtable><mo>" + ((char)0x200B).ToString() + "</mo></mrow></math>", "\\left\\{\\begin{aligned}x&=1\\\\y&=2\\end{aligned}\\right.",
+            // #273 review: right, left with a gap is an ordinary array, not aligned; KaTeX's four-column aligned (a gap
+            // between the pairs) stays aligned, not alignedat, which would close the gap.
+            "<math><mtable columnalign=\"right left\" columnspacing=\"1em\"><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr></mtable></math>", "\\begin{matrix}a&b\\end{matrix}",
+            "<math><mtable columnalign=\"right left right left\" columnspacing=\"0em 2em 0em\"><mtr><mtd><mi>a</mi></mtd><mtd><mo>=</mo><mi>b</mi></mtd><mtd><mi>c</mi></mtd><mtd><mo>=</mo><mi>d</mi></mtd></mtr></mtable></math>", "\\begin{aligned}a&=b&c&=d\\end{aligned}",
             "<math><semantics><mtable rowspacing=\"0.25em\" columnalign=\"right left\" columnspacing=\"0em\"><mtr><mtd><mstyle scriptlevel=\"0\" displaystyle=\"true\"><mi>a</mi></mstyle></mtd><mtd><mstyle scriptlevel=\"0\" displaystyle=\"true\"><mrow><mrow></mrow><mo>=</mo><mi>b</mi></mrow></mstyle></mtd></mtr></mtable><annotation encoding=\"application/x-tex\">x</annotation></semantics></math>", "\\begin{aligned}a&=b\\end{aligned}",
+            // PR #284 review: columnspacing is split on any HTML whitespace, so a formatted list keeps its gaps.
+            "<math><mtable columnalign=\"right left right left\" columnspacing=\"\n  0em\t2em\r\n  0em\n\"><mtr><mtd><mi>a</mi></mtd><mtd><mo>=</mo><mi>b</mi></mtd><mtd><mi>c</mi></mtd><mtd><mo>=</mo><mi>d</mi></mtd></mtr></mtable></math>", "\\begin{aligned}a&=b&c&=d\\end{aligned}",
         };
 
         // Word 16.0.20625's clipboard HTML for a/b+x^2+√(x), the OMML inside its msEquation comment, as copied.
@@ -73,6 +81,11 @@ namespace Editor.Tests.Shared
             "<m:oMath><m:func><m:fName><m:limLow><m:e><m:r>lim</m:r></m:e><m:lim><m:r>n→∞</m:r></m:lim></m:limLow></m:fName><m:e><m:r>x</m:r></m:e></m:func></m:oMath>", "\\lim_{n\\to\\infty}x",
             "<m:oMath><m:rad><m:deg><m:r>3</m:r></m:deg><m:e><m:r>y</m:r></m:e></m:rad><m:acc><m:e><m:r>v</m:r></m:e></m:acc></m:oMath>", "\\sqrt[3]{y}\\hat{v}",
             "<m:oMath><m:unknownThing><m:r>x</m:r></m:unknownThing></m:oMath>", null,
+            "<m:oMath><m:sSup><m:e><m:r>x</m:r></m:e><m:sup><m:unknownThing><m:r>2</m:r></m:unknownThing></m:sup></m:sSup></m:oMath>", null,
+            "<m:oMath><m:sPre><m:sub><m:unknownThing><m:r>1</m:r></m:unknownThing></m:sub><m:sup><m:r>2</m:r></m:sup><m:e><m:r>x</m:r></m:e></m:sPre></m:oMath>", null,
+            // PR #284 review: a valid prescript (an empty base before its scripts) converts.
+            "<m:oMath><m:sPre><m:sub><m:r>1</m:r></m:sub><m:sup><m:r>2</m:r></m:sup><m:e><m:r>x</m:r></m:e></m:sPre></m:oMath>", "{}_1^2 x",
+            "<m:oMath><m:sSubSup><m:e><m:r>x</m:r></m:e><m:sub><m:r>i</m:r></m:sub><m:sup><m:r>2</m:r></m:sup></m:sSubSup></m:oMath>", "x_i^2",
         };
 
         // unicodemathml's output for typed text that does not parse yet: the raw text in red.

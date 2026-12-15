@@ -397,8 +397,8 @@ namespace Editor.Core.Surface
 
         /// <summary>
         /// The sizes of the table whose flow is at table, as Markdown keeps them in a comment
-        ///: "cols: 2* 120px auto; rows: auto 40px; height: 300px", each part only
-        /// when it says more than auto. Null when all is auto.
+        ///: "cols: 2* 120px auto; rows: auto 40px; height: 300px; style: grid header-row", each part only
+        /// when it says more than auto (the style, than the default look, <see cref="TableStyle.Text"/>). Null when all is auto.
         /// </summary>
         public static string Sizes(Doc doc, string table, Item item, SpecTable specs)
         {
@@ -408,6 +408,7 @@ namespace Editor.Core.Surface
             if (!Auto(grid.RowSizes)) parts.Add("rows: " + Listed(grid.RowSizes));
             var height = Size(item.Props.Get(HeightKey));
             if (height != null && height[height.Length - 1] != '*') parts.Add("height: " + height);
+            if (TableStyle.Text(item.Props) != null) parts.Add("style: " + TableStyle.Text(item.Props));
             var text = "";
             for (var i = 0; i < parts.Count; i++) text += (i > 0 ? "; " : "") + parts[i];
             return parts.Count == 0 ? null : text;
@@ -420,6 +421,7 @@ namespace Editor.Core.Surface
             if (props.Get("cols") != null) parts.Add("cols: " + props.Get("cols"));
             if (props.Get("rows") != null) parts.Add("rows: " + props.Get("rows"));
             if (props.Get(HeightKey) != null) parts.Add("height: " + props.Get(HeightKey));
+            if (TableStyle.Text(props) != null) parts.Add("style: " + TableStyle.Text(props));
             var text = "";
             for (var i = 0; i < parts.Count; i++) text += (i > 0 ? "; " : "") + parts[i];
             return parts.Count == 0 ? null : text;
@@ -427,7 +429,8 @@ namespace Editor.Core.Surface
 
         /// <summary>
         /// The props a sizes text (<see cref="Sizes"/>) gives a table read from a format: "cols" and
-        /// "rows", sizes by spaces with "auto" for none, and "height". Parts it cannot read are left out.
+        /// "rows", sizes by spaces with "auto" for none, "height", and the style's props (<see cref="TableStyle.Read"/>).
+        /// Parts it cannot read are left out.
         /// </summary>
         public static Props Read(string text)
         {
@@ -441,6 +444,7 @@ namespace Editor.Core.Surface
                 var key = Ordinal.Trim(part.Substring(0, colon));
                 var value = Ordinal.Trim(part.Substring(colon + 1));
                 if (key == "height") props = props.With(HeightKey, value.Length > 2 && value.Substring(value.Length - 2) == "px" ? Size(value) : null);
+                if (key == "style") props = TableStyle.Read(props, value);
                 if (key != "cols" && key != "rows") continue;
                 var sizes = new List<string>();
                 var words = value.Split(' ');
@@ -449,6 +453,49 @@ namespace Editor.Core.Surface
             }
 
             return props;
+        }
+
+        /// <summary>
+        /// True when two sizes texts (<see cref="Sizes"/>) say the same and the first names nothing this build does not
+        /// read: their parts but the style alike, in order, and their styles the same look (<see cref="TableStyle.Same"/>).
+        /// </summary>
+        public static bool SameSizes(string text, string other)
+        {
+            var style = StyleIn(text);
+            return style != null && Unstyled(text) == Unstyled(other) && TableStyle.Same(style, StyleIn(other) ?? "");
+        }
+
+        // A sizes text's parts but its style, trimmed, by "; ".
+        private static string Unstyled(string text)
+        {
+            var kept = "";
+            var parts = text.Split(';');
+            for (var i = 0; i < parts.Length; i++)
+            {
+                var part = Ordinal.Trim(parts[i]);
+                if (part.Length > 0 && Ordinal.IndexOf(part, "style:", 0) != 0) kept += (kept.Length > 0 ? "; " : "") + part;
+            }
+
+            return kept;
+        }
+
+        // The value of a sizes text's style part, "" for none, null for more than one (the reader keeps only what
+        // the last one says, so an edit would drop the others).
+        private static string StyleIn(string text)
+        {
+            string style = "";
+            var seen = false;
+            var parts = text.Split(';');
+            for (var i = 0; i < parts.Length; i++)
+            {
+                var part = Ordinal.Trim(parts[i]);
+                if (Ordinal.IndexOf(part, "style:", 0) != 0) continue;
+                if (seen) return null;
+                seen = true;
+                style = part.Substring(6);
+            }
+
+            return style;
         }
 
         /// <summary>The size at index in a "cols" or "rows" list (<see cref="Read"/>); null past its end and for auto.</summary>

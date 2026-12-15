@@ -59,6 +59,21 @@ namespace Editor.Core.Specs
         /// <summary>A paragraph's indent level, "2" to "9" (<see cref="Levels"/>); none is level 1.</summary>
         public const string Level = "level";
 
+        /// <summary>
+        /// On a first-level list item: it starts a list of its own, though the list item right above has its value too
+        /// (Word's Restart numbering at 1). A list command stops there, and it counts from 1 again. It does not go on to
+        /// the paragraph Enter makes.
+        /// </summary>
+        public const string Restart = "restart";
+
+        /// <summary>
+        /// On a list item: the outline the Multilevel List menu put on it (<see cref="Outlines"/>), named by its values
+        /// (<see cref="OutlineName"/>), such as "I. A. number a) i)". The list follows that outline while its items fit it, even with no first-level item to
+        /// tell it by (Commands.OutlineOf); the Numbering menu takes it off the items it sets. Enter carries it. Only the
+        /// live document holds it: Markdown and HTML write the values alone.
+        /// </summary>
+        public const string ListOutline = "outline";
+
         /// <summary>The deepest indent level.</summary>
         public const int Levels = 9;
 
@@ -113,6 +128,8 @@ namespace Editor.Core.Specs
                 .Add(new PropSpec(Link, false, false, null, false))
                 .Add(new PropSpec(List, true, false, null, true))
                 .Add(new PropSpec(Level, true, false, null, true))
+                .Add(new PropSpec(Restart, false, false, null, true))
+                .Add(new PropSpec(ListOutline, true, false, null, true))
                 .Add(new PropSpec(Quote, true, false, null, true))
                 .Add(new PropSpec(Align, true, false, null, true))
                 .Add(new PropSpec(Span, false, false, null, false))
@@ -264,10 +281,58 @@ namespace Editor.Core.Specs
             return false;
         }
 
-        /// <summary>A list value the editor draws: a bullet style, "number", or a counter of 1 a A i I and a suffix of . ) or none, but "1." (that is "number").</summary>
+        /// <summary>Word's legal numbering, 1. 1.1. 1.1.1.: an item's number after those of the items it sits under, joined by dots.</summary>
+        public const string Legal = "legal";
+
+        /// <summary>
+        /// Word's Multilevel List Library: each outline is the list value of each level, from level 1, and from its first
+        /// again past its last (1. a. i. 1. a. i. ...). The first is the default a numbered item's Tab takes. No outline
+        /// starts with a bullet style but Word's default, so the Bullet Library's glyphs stay one glyph at every level.
+        /// Two may start with the same value (1. a. i. and 1. ◦ ▪): the items keep the one picked (<see cref="ListOutline"/>),
+        /// and a list without a pick follows the first its values fit (Commands.OutlineOf).
+        /// </summary>
+        public static readonly string[][] Outlines =
+        {
+            new string[] { "number", "a.", "i." },
+            new string[] { "1)", "a)", "i)" },
+            new string[] { Legal },
+            new string[] { "I.", "A.", "number", "a)", "i)" },
+            new string[] { "A.", "number", "a)" },
+            new string[] { "number", "circle", "square" },
+            new string[] { "bullet" },
+        };
+
+        /// <summary>Outline <paramref name="outline"/>'s name: its values, a level each, by spaces ("number a. i.").</summary>
+        public static string OutlineName(int outline)
+        {
+            var values = Outlines[outline];
+            var name = values[0];
+            for (var k = 1; k < values.Length; k++) name += " " + values[k];
+            return name;
+        }
+
+        /// <summary>The outline named <paramref name="name"/> (<see cref="OutlineName"/>, <see cref="ListOutline"/>); -1 for none.</summary>
+        public static int OutlineNamed(string name)
+        {
+            for (var t = 0; name != null && t < Outlines.Length; t++)
+            {
+                if (OutlineName(t) == name) return t;
+            }
+
+            return -1;
+        }
+
+        /// <summary>Outline <paramref name="outline"/>'s list value at a level (1 to <see cref="Levels"/>).</summary>
+        public static string OutlineAt(int outline, int level)
+        {
+            var values = Outlines[outline];
+            return values[(level - 1) % values.Length];
+        }
+
+        /// <summary>A list value the editor draws: a bullet style, "number", legal, or a counter of 1 a A i I and a suffix of . ) or none, but "1." (that is "number").</summary>
         public static bool IsList(string value)
         {
-            if (IsBullet(value) || value == "number") return true;
+            if (IsBullet(value) || value == "number" || value == Legal) return true;
             return value != null && value.Length >= 1 && value.Length <= 2 && "1aAiI".IndexOf(value[0]) >= 0 && (value.Length == 1 || ".)".IndexOf(value[1]) >= 0) && value != "1.";
         }
 
@@ -283,16 +348,16 @@ namespace Editor.Core.Specs
             return counter == "1" && suffix == "." ? "number" : counter + suffix;
         }
 
-        /// <summary>An ordered list value's counter, 1 a A i or I; "1" for "number".</summary>
+        /// <summary>An ordered list value's counter, 1 a A i or I; "1" for "number" and legal.</summary>
         public static string CounterOf(string value)
         {
-            return value == "number" ? "1" : value.Substring(0, 1);
+            return value == "number" || value == Legal ? "1" : value.Substring(0, 1);
         }
 
-        /// <summary>An ordered list value's suffix, "." ")" or ""; "." for "number".</summary>
+        /// <summary>An ordered list value's suffix, "." ")" or ""; "." for "number" and legal.</summary>
         public static string SuffixOf(string value)
         {
-            return value == "number" ? "." : value.Substring(1);
+            return value == "number" || value == Legal ? "." : value.Substring(1);
         }
 
         /// <summary>A level row's value as 1 to <see cref="Levels"/>: "2" to "9", and 1 for none or any other value.</summary>

@@ -47,6 +47,12 @@ namespace Editor.Core.NetTests
             var unknown = html.Read(WordParagraph.Replace("{0}", "<m:oMath><m:mystery><m:r>x</m:r></m:mystery></m:oMath>"));
             Assert.Equal(new List<string> { "break", "image " }, Shown(unknown.Items));
 
+            // #273 review: an equation whose script does not convert, or that converts to nothing, keeps the picture too.
+            var script = html.Read(WordParagraph.Replace("{0}", "<m:oMath><m:sSup><m:e><m:r>x</m:r></m:e><m:sup><m:mystery><m:r>2</m:r></m:mystery></m:sup></m:sSup></m:oMath>"));
+            Assert.Equal(new List<string> { "break", "image " }, Shown(script.Items));
+            var empty = html.Read(WordParagraph.Replace("{0}", "<m:oMath></m:oMath>"));
+            Assert.Equal(new List<string> { "break", "image " }, Shown(empty.Items));
+
             var bare = html.Read("<p>x <math><mfrac><mi>a</mi><mi>b</mi></mfrac></math></p>");
             Assert.Equal(new List<string> { "break", "x", " ", "math \\frac{a}{b}" }, Shown(bare.Items));
             Assert.Empty(bare.Losses);

@@ -19,6 +19,7 @@ namespace Editor.Control
         public const string Code = "<path d=\"M5.5 4 1.5 8l4 4M10.5 4l4 4-4 4\"/>";
         public const string Clear = "<path d=\"M3 3.5h8M7 3.5 5 12.5\"/><path d=\"M10 9.5l4 4M14 9.5l-4 4\"/>";
         public const string Bullets = "<circle cx=\"2.8\" cy=\"4\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"2.8\" cy=\"8\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"2.8\" cy=\"12\" r=\"1\" fill=\"currentColor\" stroke=\"none\"/><path d=\"M6 4h8M6 8h8M6 12h8\"/>";
+        public const string Multilevel = "<circle cx=\"2.5\" cy=\"3.5\" r=\"1.1\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"5.5\" cy=\"8\" r=\"1\"/><rect x=\"7.6\" y=\"11.6\" width=\"1.8\" height=\"1.8\" fill=\"currentColor\" stroke=\"none\"/><path d=\"M5 3.5h9M8 8h6M11 12.5h3\"/>";
         public const string Numbering = "<path d=\"M6 4h8M6 8h8M6 12h8\"/><path d=\"M2 2.5 3 2v3.5M2 7.5c.5-.7 2-.6 1.8.4L2 10h2M2 11.8c.6-.5 1.9-.4 1.9.4 0 .5-.5.7-1 .7.6 0 1.1.3 1.1.8 0 .9-1.4 1-2 .4\" stroke-width=\".8\"/>";
         public const string Outdent = "<path d=\"M2 2.5h12M7 6.5h7M7 9.5h7M2 13.5h12\"/><path d=\"M4.5 6 2.5 8l2 2\"/>";
         public const string Indent = "<path d=\"M2 2.5h12M7 6.5h7M7 9.5h7M2 13.5h12\"/><path d=\"M2.5 6l2 2-2 2\"/>";

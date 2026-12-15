@@ -2,19 +2,20 @@ namespace Editor.Control.View
 {
     using System;
     using System.Web.Html;
+    using Editor.Control.Dom;
     using Editor.Core.Formats;
     using Editor.Core.Model;
 
     /// <summary>
     /// The popover's Symbols or Templates panel (<see cref="Galleries"/>): a heading and a grid of buttons per group.
     /// A press keeps the focus, and so the caret, in the source box; a click hands its entry to the popover, which puts
-    /// it at the caret. An equation template shows drawn, a symbol as itself, a SMILES template by name; each button's
+    /// it at the caret. A key that runs a button (Enter, Space) says so, so the focus can stay on it for the next one. An equation template shows drawn, a symbol as itself, a SMILES template by name; each button's
     /// title names it and its source.
     /// </summary>
     internal static class IslandGallery
     {
-        /// <summary>A panel of groups for the popover; <paramref name="put"/> gets each clicked entry and its group.</summary>
-        public static Element Build(string kind, GalleryGroup[] groups, IslandRenderers renderers, Action<GalleryEntry, GalleryGroup> put)
+        /// <summary>A panel of groups for the popover; <paramref name="put"/> gets each clicked entry, its group, and whether a key ran it.</summary>
+        public static Element Build(string kind, GalleryGroup[] groups, IslandRenderers renderers, Action<GalleryEntry, GalleryGroup, bool> put)
         {
             var document = Window.Instance.Document;
             var panel = document.CreateElement("div");
@@ -39,7 +40,7 @@ namespace Editor.Control.View
         }
 
         // One button. Its own method for the closure (achieveai/NScript#176).
-        private static void Cell(Element grid, string kind, GalleryGroup group, GalleryEntry entry, IslandRenderers renderers, Action<GalleryEntry, GalleryGroup> put)
+        private static void Cell(Element grid, string kind, GalleryGroup group, GalleryEntry entry, IslandRenderers renderers, Action<GalleryEntry, GalleryGroup, bool> put)
         {
             var document = Window.Instance.Document;
             var cell = document.CreateElement("button");
@@ -78,7 +79,9 @@ namespace Editor.Control.View
             }
 
             cell.Bind("mousedown", (element, evt) => evt.PreventDefault());
-            cell.Bind("click", (element, evt) => put(entry, group));
+            // A click a key made keeps the focus on the button, so the key puts the entry again; a press, even on the
+            // button a key left focused, gives the focus back to the box.
+            cell.Bind("click", (element, evt) => put(entry, group, DomShims.ByKey(evt)));
             grid.AppendChild(cell);
         }
     }

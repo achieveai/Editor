@@ -193,7 +193,7 @@ namespace Editor.Control
             var group = dots.Closest(".ed-grp");
             var menu = this.menu.Start(dots, "toolbar-menu", "ed-menu-list");
             var gone = this.Gone(group);
-            for (var i = 0; i < gone.Count; i++) this.Entry(menu, gone[i], null);
+            for (var i = 0; i < gone.Count; i++) this.Entry(menu, gone[i], this.Under(dots, menu, gone[i]));
             this.menu.Show();
         }
 
@@ -211,7 +211,7 @@ namespace Editor.Control
                 var group = button.Closest(".ed-grp");
                 if (last != null && group != last) Add(menu, "div", null, null).ClassName = "ed-menu-sep";
                 last = group;
-                this.Entry(menu, button, null);
+                this.Entry(menu, button, this.Under(more, menu, button));
             }
 
             this.menu.Show();
@@ -233,12 +233,12 @@ namespace Editor.Control
             if (this.Toggled(insert)) return;
             var menu = this.menu.Start(insert, "toolbar-menu", "ed-menu-list");
             // Edit mode's toolbar (equation only) has no table, image, chemistry or symbol.
-            if (this.table != null) this.Entry(menu, this.table, () => this.Later(insert, menu, this.OpenTableGrid));
+            if (this.table != null) this.Entry(menu, this.table, this.Under(insert, menu, this.table));
             this.Entry(menu, this.equation, null);
             if (this.image != null) this.Entry(menu, this.image, null);
             if (this.chemistry != null) this.Entry(menu, this.chemistry, null);
             this.Entry(menu, this.line, null);
-            if (this.symbol != null) this.Entry(menu, this.symbol, () => this.Later(insert, menu, this.OpenSymbols));
+            if (this.symbol != null) this.Entry(menu, this.symbol, this.Under(insert, menu, this.symbol));
             this.menu.Show();
         }
 
@@ -264,15 +264,30 @@ namespace Editor.Control
             this.menu.Show();
         }
 
-        // A grid from the mini bar's + menu (Table, Symbol): it opens once that menu has closed, under the +, with the
-        // focus in it when the + menu had the focus (a key chose it).
-        private void Later(Element insert, Element menu, Action<Element> open)
+        // A menu's line for a command that opens a menu of its own (Table, Symbol, Numbering, Bullet Library, Multilevel List): that menu
+        // opens under the opener of this one, which shows, as the command's own button is folded away. Null for any
+        // other command (its line runs the button).
+        private Action Under(Element opener, Element menu, Element source)
+        {
+            if (source == this.table) return () => this.Later(opener, menu, this.OpenTableGrid);
+            if (source == this.symbol) return () => this.Later(opener, menu, this.OpenSymbols);
+            if (source == this.list) return () => this.Later(opener, menu, this.OpenNumbering);
+            if (source == this.bulletMenu) return () => this.Later(opener, menu, this.OpenBullets);
+            if (source == this.multilevel) return () => this.Later(opener, menu, this.OpenMultilevel);
+            return null;
+        }
+
+        // It opens once this menu has closed (the click that chose it would close it), under the opener, with the focus
+        // in it when the menu had the focus (a key chose it). An opener a layout folded away or an unmount took by then
+        // opens nothing.
+        private void Later(Element opener, Element menu, Action<Element> open)
         {
             var keyed = menu.Contains(Window.Instance.Document.ActiveElement);
             Globals.SetTimeout(() =>
             {
-                if (keyed) insert.Focus();
-                open(insert);
+                if (!this.mounted || !this.bar.Contains(opener) || DomShims.Width(opener) <= 0) return;
+                if (keyed) opener.Focus();
+                open(opener);
             }, 0);
         }
 
@@ -357,10 +372,10 @@ namespace Editor.Control
 
         // Word's Numbering Library: a tile per numbering, None first, each showing its first three markers beside
         // lines of text. Four tiles a row; the arrows walk them as a grid.
-        private void OpenNumbering()
+        private void OpenNumbering(Element opener)
         {
-            if (this.Toggled(this.list)) return;
-            var menu = this.menu.Start(this.list, "toolbar-list-menu", "ed-menu-lib");
+            if (this.Toggled(opener)) return;
+            var menu = this.menu.Start(opener, "toolbar-list-menu", "ed-menu-lib");
             Add(menu, "div", null, "Numbering Library").ClassName = "ed-lib-title";
             var grid = Add(menu, "div", null, null);
             grid.ClassName = "ed-lib ed-lib-num";
@@ -371,10 +386,10 @@ namespace Editor.Control
         }
 
         // Word's Bullet Library: None, then a tile per bullet style showing its glyph. The arrows walk the row.
-        private void OpenBullets()
+        private void OpenBullets(Element opener)
         {
-            if (this.Toggled(this.bulletMenu)) return;
-            var menu = this.menu.Start(this.bulletMenu, "toolbar-bullets-menu-list", "ed-menu-lib");
+            if (this.Toggled(opener)) return;
+            var menu = this.menu.Start(opener, "toolbar-bullets-menu-list", "ed-menu-lib");
             Add(menu, "div", null, "Bullet Library").ClassName = "ed-lib-title";
             var grid = Add(menu, "div", null, null);
             grid.ClassName = "ed-lib ed-lib-bullet";
@@ -382,6 +397,74 @@ namespace Editor.Control
             this.BulletItem(grid, "", "None");
             for (var i = 0; i < SpecTable.Bullets.Length; i++) this.BulletItem(grid, SpecTable.Bullets[i], SpecTable.BulletGlyphs[i]);
             this.menu.Show();
+        }
+
+        // Word's Multilevel List Library: None, then a tile per outline (SpecTable.Outlines), each showing its first three
+        // levels' markers, a level deeper each line. Four tiles a row; the arrows walk them as a grid.
+        private void OpenMultilevel(Element opener)
+        {
+            if (this.Toggled(opener)) return;
+            var menu = this.menu.Start(opener, "toolbar-multilevel-menu", "ed-menu-lib");
+            Add(menu, "div", null, "Multilevel List Library").ClassName = "ed-lib-title";
+            var grid = Add(menu, "div", null, null);
+            grid.ClassName = "ed-lib ed-lib-outline";
+            this.menu.Columns = 4;
+            this.OutlineItem(grid, -1);
+            for (var i = 0; i < SpecTable.Outlines.Length; i++) this.OutlineItem(grid, i);
+            this.menu.Show();
+        }
+
+        // Outline i's tile (-1 for None); checked when the list at the caret follows it. Its own method for the closure.
+        private void OutlineItem(Element grid, int i)
+        {
+            var value = OutlineValue(i);
+            var item = this.menu.Item(grid, "toolbar-multilevel-item", () => this.Run(Commands.Outline(i)));
+            item.SetAttribute("data-value", value);
+            item.SetAttribute("role", "menuitemradio");
+            item.ClassList.Add("ed-lib-tile");
+            Flag(item, "aria-checked", this.multilevel.GetAttribute("data-value") == value);
+            if (i < 0)
+            {
+                item.SetAttribute("aria-label", "None");
+                Add(item, "span", null, "None").ClassName = "ed-lib-none";
+                return;
+            }
+
+            var label = "";
+            for (var level = 1; level <= 3; level++)
+            {
+                var marker = Marker(SpecTable.OutlineAt(i, level), level);
+                label += (level > 1 ? " " : "") + marker;
+                var line = Add(item, "span", null, null);
+                line.ClassName = "ed-lib-line";
+                line.Style.SetProperty("padding-left", ((level - 1) * 10) + "px");
+                Add(line, "span", null, marker).ClassName = "ed-lib-mark";
+                Add(line, "span", null, null).ClassName = "ed-lib-bar";
+            }
+
+            item.SetAttribute("aria-label", label);
+        }
+
+        // Outline i's values, a level each, as its tile's data-value ("number a. i."); "" for none (below 0).
+        private static string OutlineValue(int i)
+        {
+            return i < 0 ? "" : SpecTable.OutlineName(i);
+        }
+
+        // The first marker list value draws at a level: a bullet's glyph (Word's default by level), legal's 1.1., else
+        // the counter's first value and the suffix.
+        private static string Marker(string value, int level)
+        {
+            if (value == SpecTable.Legal)
+            {
+                var text = "1";
+                for (var k = 1; k < level; k++) text += ".1";
+                return text + ".";
+            }
+
+            if (value == "bullet") return level % 3 == 1 ? "•" : level % 3 == 2 ? "◦" : "▪";
+            for (var k = 0; k < SpecTable.Bullets.Length; k++) if (SpecTable.Bullets[k] == value) return SpecTable.BulletGlyphs[k];
+            return SpecTable.CounterOf(value) + SpecTable.SuffixOf(value);
         }
 
         // A bullet style's tile; checked when the selection has it. Its own method for the closure.

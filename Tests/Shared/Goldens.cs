@@ -633,7 +633,8 @@ namespace Editor.Tests.Shared
         /// </summary>
         public static readonly string[] ObjectCases =
         {
-            "a{math x}5", "a5", "equation: block 1", "",
+            "a{math x}5", "a$x$&#53;", "", "math:x",
+            "a &#53;", "a \\&#53;", "", "",
             "a {math  x}", "a ", "equation: block 1", "",
             "a {math p$q}", "a ", "equation: block 1", "",
             "a {math x} 5", "a $x$ 5", "", "math:x",

@@ -168,7 +168,7 @@ namespace Editor.Core.Formats
             if (name == "msqrt") return Wrap("\\sqrt{", Row(node), "}");
             if (name == "mroot") return Two(node, out var radicand, out var index) ? "\\sqrt[" + index + "]{" + radicand + "}" : null;
             if (name == "msub" || name == "msup") return Two(node, out var b, out var s) ? Script(b, name == "msub" ? s : null, name == "msup" ? s : null) : null;
-            if (name == "msubsup") return Elements(node).Count == 3 ? Script(MathML(Elements(node)[0]), MathML(Elements(node)[1]), MathML(Elements(node)[2])) : null;
+            if (name == "msubsup") return Elements(node).Count == 3 ? Scripted(MathML(Elements(node)[0]), MathML(Elements(node)[1]), MathML(Elements(node)[2])) : null;
             if (name == "munder" || name == "mover" || name == "munderover") return UnderOver(node);
             if (name == "mtable") return Equations(node) ? Aligned(node) : Matrix(node, "matrix");
             if (name == "math" || name == "mrow" || name == "mstyle" || name == "mpadded" || name == "menclose" || name == "mtd") return Fenced(node) ?? Row(node);
@@ -271,7 +271,39 @@ namespace Editor.Core.Formats
         private static bool Equations(IMarkupNode table)
         {
             var align = table.Attr("columnalign");
-            return table.Attr("intent") == ":equations" || (align != null && Ordinal.IndexOf(align, "right left", 0) == 0);
+            return table.Attr("intent") == ":equations" || (align != null && Ordinal.IndexOf(align, "right left", 0) == 0 && Zero(Spacing(table, 0)));
+        }
+
+        // The space MathML puts after column i: the i-th value of columnspacing, the last one repeating; null with none.
+        private static string Spacing(IMarkupNode table, int i)
+        {
+            var spacing = table.Attr("columnspacing");
+            if (spacing == null) return null;
+            // Values are split on HTML whitespace (space, tab, line feed, form feed, carriage return).
+            var values = new List<string>();
+            var start = 0;
+            for (var j = 0; j <= spacing.Length; j++)
+            {
+                if (j < spacing.Length && spacing[j] != ' ' && spacing[j] != '\t' && spacing[j] != '\n' && spacing[j] != '\f' && spacing[j] != '\r') continue;
+                if (j > start) values.Add(spacing.Substring(start, j - start));
+                start = j + 1;
+            }
+
+            return values.Count == 0 ? null : values[System.Math.Min(i, values.Count - 1)];
+        }
+
+        // True for a length of nothing: 0, 0em, 0pt, 0.0px.
+        private static bool Zero(string length)
+        {
+            if (length == null || length.Length == 0 || (length[0] != '0' && length[0] != '.')) return false;
+            for (var i = 0; i < length.Length; i++)
+            {
+                var c = length[i];
+                if (c >= '1' && c <= '9') return false;
+                if (c != '0' && c != '.') return true;
+            }
+
+            return true;
         }
 
         // An equation array as LaTeX's aligned: columns right, left, right, ... with no gap between them, as Word draws
@@ -292,6 +324,9 @@ namespace Editor.Core.Formats
 
             var aligned = Matrix(table, "aligned");
             if (aligned == null || columns <= 2) return aligned;
+
+            // A gap between the pairs (KaTeX's aligned puts 2em) stays: aligned has it, alignedat has none.
+            for (var i = 1; i < columns - 1; i += 2) if (Spacing(table, i) != null && !Zero(Spacing(table, i))) return aligned;
             var body = aligned.Substring("\\begin{aligned}".Length, aligned.Length - "\\begin{aligned}".Length - "\\end{aligned}".Length);
             return "\\begin{alignedat}{" + ((columns + 1) / 2).ToString() + "}" + body + "\\end{alignedat}";
         }
@@ -352,8 +387,13 @@ namespace Editor.Core.Formats
             if (name == "omath" || name == "e" || name == "num" || name == "den" || name == "sub" || name == "sup" || name == "deg" || name == "lim" || name == "box") return Kids(node);
             if (name == "borderbox") return Wrap("\\boxed{", Kids(Part(node, "e")), "}");
             if (name == "f") return Frac(node);
-            if (name == "ssup" || name == "ssub" || name == "ssubsup") return Script(Kids(Part(node, "e")), name == "ssup" ? null : Kids(Part(node, "sub")), name == "ssub" ? null : Kids(Part(node, "sup")));
-            if (name == "spre") return Join("{}" + Scripts(Kids(Part(node, "sub")), Kids(Part(node, "sup"))), Kids(Part(node, "e")));
+            if (name == "ssup" || name == "ssub" || name == "ssubsup") return Scripted(Kids(Part(node, "e")), name == "ssup" ? "" : Kids(Part(node, "sub")), name == "ssub" ? "" : Kids(Part(node, "sup")));
+            if (name == "spre")
+            {
+                var pre = Scripted("", Kids(Part(node, "sub")), Kids(Part(node, "sup")));
+                return Join(pre == null ? null : "{}" + pre, Kids(Part(node, "e")));
+            }
+
             if (name == "rad") return Radical(node);
             if (name == "d") return Delimited(node);
             if (name == "nary") return Nary(node);
@@ -595,10 +635,18 @@ namespace Editor.Core.Formats
 
         // A base with scripts: the base in braces when it is more than one piece, each script bare when it is one
         // character or one command word, else in braces.
+        // A base with scripts that were asked for: null when one did not convert (null), so the equation is not read
+        // without it; "" when there is none.
+        private static string Scripted(string b, string sub, string sup)
+        {
+            if (b == null || sub == null || sup == null) return null;
+            return Script(b, sub.Length == 0 ? null : sub, sup.Length == 0 ? null : sup);
+        }
+
         private static string Script(string b, string sub, string sup)
         {
             if (b == null) return null;
-            if ((sub == null && sup == null) || Wrapped(b) || b.Length == 0) return b + Scripts(sub, sup);
+            if ((sub == null && sup == null) || b.Length == 0 || Wrapped(b)) return b + Scripts(sub, sup);
             return "{" + b + "}" + Scripts(sub, sup);
         }
 

@@ -96,6 +96,30 @@ namespace Editor.Core.NetTests
             Assert.Equal("a $y$\n\n$$\nx\n$$", Markdown.Write(doc.Open(Doc.Body), Specs, doc).Text);
         }
 
+        // Review (#273, Markdown.cs:1577): an inline equation right before a digit ("Part $x^2$2") survives a save, its
+        // digit written as its reference (a $ a digit follows closes no math); a typed "&#50;" stays text.
+        // Fails if the writer drops the equation before a digit, or the reader takes a typed reference for a digit.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void An_equation_right_before_a_digit_survives_a_save_and_a_typed_reference_stays_text()
+        {
+            var room = new Room("Part 2 &#50;");
+            var seat = room.At("A");
+            room.Selects("A", 6, 6);
+            seat.Execute(Commands.Equation("x^2"));
+            var text = seat.Read(Markdown.Format).Text;
+            Assert.Equal("Part $x^2$&#50; \\&#50;", text);
+
+            var back = new Session("L", "user-L", new Doc(), 0, Specs);
+            Assert.Null(back.Edit(Markdown.File, new List<FindReplace> { new FindReplace("", text + "\n") }).Error);
+            Assert.Equal(text, back.Read(Markdown.Format).Text);
+            var items = back.Doc.Open(Doc.Body).Items;
+            var eq = items.FindIndex(i => i.Type == Markdown.Equation);
+            Assert.True(eq > 0);
+            Assert.Equal("2", items[eq + 1].Text);
+            Assert.Equal("Part ￼2 &#50;", ParaText.Text(back.Doc.Open(Doc.Body), 0, Specs));
+        }
+
         private static string EquationId(Doc doc)
         {
             foreach (var item in doc.Open(Doc.Body).Items) if (item.Kind == ItemKind.Object && item.Type == Markdown.Equation) return item.Id;

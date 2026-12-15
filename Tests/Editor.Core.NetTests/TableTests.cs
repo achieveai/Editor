@@ -2,6 +2,7 @@ namespace Editor.Core.NetTests
 {
     using System;
     using System.Collections.Generic;
+    using System.Linq;
     using Editor.Core.Commands;
     using Editor.Core.Formats;
     using Editor.Core.Model;
@@ -498,6 +499,135 @@ namespace Editor.Core.NetTests
             Assert.Equal(new List<string> { null, "3*" }, TableGrid.Of(file.Doc, Doc.Body + "/" + table.Id, Specs).ColSizes);
         }
 
+        // Table styles (Word's Table Design): the style and the four options are props on the table
+        // object, each a Set, one undo step. Markdown keeps them in the comment line above the table
+        // only when they differ from the default (Header, header row and banded rows), and an Edit
+        // of that line restyles the table on every seat. A file's line styles a new table.
+        // Fails if the default writes a comment, the writer drops the style or an option, undo takes
+        // more than the one Set, or an Edit of the line does not reach the table's props.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_table_style_and_its_options_ride_in_the_comment_line_and_an_edit_of_it_restyles_the_table()
+        {
+            var room = WithTable();
+            var a = room.At("A");
+            Assert.Equal("Hello\n\n|  |  |\n| --- | --- |\n|  |  |", a.Read(Markdown.Format).Text);
+
+            a.Execute(Commands.Prop(Doc.Body, "t", TableStyle.Key, TableStyle.StyleValue(TableStyle.Grid)));
+            a.Execute(Commands.Prop(Doc.Body, "t", TableStyle.Options[TableStyle.FirstCol], TableStyle.OptionValue(TableStyle.FirstCol, true)));
+            Assert.Equal("Hello\n\n<!-- table style: grid header-row first-col banded-rows -->\n|  |  |\n| --- | --- |\n|  |  |", a.Read(Markdown.Format).Text);
+            a.Undo();
+            Assert.Equal("Hello\n\n<!-- table style: grid header-row banded-rows -->\n|  |  |\n| --- | --- |\n|  |  |", a.Read(Markdown.Format).Text);
+
+            Assert.Null(a.Edit(Markdown.Format, Pair("style: grid header-row banded-rows", "style: banded total-row")).Error);
+            room.AllRead("Hello¶", 5);
+            var table = room.At("B").Doc.Open(Doc.Body).Items.Find(item => item.Type == TableGrid.Type).Props;
+            Assert.Equal("banded", TableStyle.StyleOf(table));
+            Assert.Equal("False False False True", string.Join(" ", new[] { 0, 1, 2, 3 }.Select(o => TableStyle.On(table, o).ToString())));
+
+            Assert.Null(a.Edit(Markdown.Format, Pair("<!-- table style: banded total-row -->\n", "")).Error);
+            Assert.Equal("Hello\n\n|  |  |\n| --- | --- |\n|  |  |", room.At("B").Read(Markdown.Format).Text);
+
+            var file = new Session("F", "file", new Doc(), 0, Specs);
+            var text = "<!-- table cols: auto 3*; style: plain none -->\n| a | b |\n| --- | --- |\n| c | d |";
+            Assert.Null(file.Edit(Markdown.File, Pair("", text)).Error);
+            Assert.Equal(text, file.Read(Markdown.Format).Text);
+            Assert.Equal("plain", TableStyle.StyleOf(file.Doc.Open(Doc.Body).Items.Find(item => item.Type == TableGrid.Type).Props));
+        }
+
+        // Each cell's look (TableStyle.Cell), drawn by the view and put on a copy's cells: the header
+        // row and the total row are bold, bands fill every other body row from the first, the first
+        // column is bold, and every cell names its weight, so a nested table never takes a bold
+        // header's. A copy for Word has solid colours and Word's Table Grid class, and a paste of it
+        // keeps the style. Fails if a region goes to the wrong row, a weight is left out, a copy has a
+        // see-through colour Word cannot read, or a paste drops the style.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void Each_cell_takes_its_region_s_look_and_a_copy_keeps_the_style_through_a_paste()
+        {
+            var table = TableStyle.Read(Props.Empty, "header header-row first-col banded-rows total-row");
+            Func<int, int, string> look = (r, c) => TableStyle.Cell(table, r, c, 5, false);
+            Assert.Contains("font-weight: 700", look(0, 1));
+            Assert.Contains("background: rgba(68, 114, 196, 0.30)", look(0, 1));
+            Assert.Contains("background: rgba(68, 114, 196, 0.10)", look(1, 1));
+            Assert.DoesNotContain("background", look(2, 1));
+            Assert.Contains("font-weight: 400", look(2, 1));
+            Assert.Contains("font-weight: 700", look(2, 0));
+            Assert.Contains("border-top: 2px solid", look(4, 1));
+            Assert.DoesNotContain("background", look(4, 1));
+            Assert.DoesNotContain("rgba", TableStyle.Cell(table, 0, 0, 5, true));
+            Assert.Contains("background: #c7d5ed", TableStyle.Cell(table, 0, 0, 5, true));
+
+            var room = WithTable();
+            var a = room.At("A");
+            a.Html = new Html(AngleMarkup.Parse, Specs);
+            a.Execute(Commands.Prop(Doc.Body, "t", TableStyle.Key, TableStyle.Grid));
+            room.Selects("A", 7, 8);
+            var copied = a.Copy();
+            Assert.StartsWith("<table class=\"MsoTableGrid\" data-table-style=\"grid header-row banded-rows\">\n<tr><td style=\"border: 1px solid #", copied.Text);
+
+            var pasted = new Room("xy");
+            var b = pasted.At("A");
+            b.Html = new Html(AngleMarkup.Parse, Specs);
+            pasted.Selects("A", 3, 3);
+            b.Paste(copied.Text, copied.Content.Substring(1));
+            Assert.Equal("xy\n\n<!-- table style: grid header-row banded-rows -->\n|  |  |\n| --- | --- |\n|  |  |", b.Read(Markdown.Format).Text);
+
+            var word = new Html(AngleMarkup.Parse, Specs).Read("<table class=\"MsoTableGrid\"><tr><td>a</td></tr></table>");
+            Assert.Equal("grid", TableStyle.StyleOf(word.Items.Find(item => item.Type == TableGrid.Type).Props));
+        }
+
+        // PR #284 review (thread at TableTests.cs:574): a copy carries a style and options no class names (Banded, header row
+        // off, first column and total row on) in data-table-style and each cell's look inline, and a paste reads them back
+        // from data-table-style alone. Fails if the paste ignores data-table-style (it would read the default look), the
+        // copy writes a wrong look on a body or total cell, or Word's class beats an explicit style.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_copy_and_paste_keep_a_tables_own_style_and_options()
+        {
+            var room = WithTable();
+            var a = room.At("A");
+            a.Html = new Html(AngleMarkup.Parse, Specs);
+            a.Execute(Commands.Prop(Doc.Body, "t", TableStyle.Key, TableStyle.Banded));
+            a.Execute(Commands.Prop(Doc.Body, "t", TableStyle.Options[TableStyle.HeaderRow], TableStyle.OptionValue(TableStyle.HeaderRow, false)));
+            a.Execute(Commands.Prop(Doc.Body, "t", TableStyle.Options[TableStyle.FirstCol], TableStyle.OptionValue(TableStyle.FirstCol, true)));
+            a.Execute(Commands.Prop(Doc.Body, "t", TableStyle.Options[TableStyle.TotalRow], TableStyle.OptionValue(TableStyle.TotalRow, true)));
+            room.Selects("A", 7, 8);
+            var copied = a.Copy().Text;
+            Assert.StartsWith("<table data-table-style=\"banded first-col banded-rows total-row\">\n<tr>"
+                + "<td style=\"border: 0; background: #dde6f4; font-weight: 700;\"></td>"
+                + "<td style=\"border: 0; background: #dde6f4; font-weight: 400;\"></td></tr>\n<tr>"
+                + "<td style=\"border: 0; border-top: 2px solid #4472c4; font-weight: 700;\"></td>"
+                + "<td style=\"border: 0; border-top: 2px solid #4472c4; font-weight: 700;\"></td></tr>", copied);
+
+            var pasted = new Room("xy");
+            var b = pasted.At("A");
+            b.Html = new Html(AngleMarkup.Parse, Specs);
+            pasted.Selects("A", 3, 3);
+            b.Paste(copied, "");
+            Assert.StartsWith("xy\n\n<!-- table style: banded first-col banded-rows total-row -->\n|", b.Read(Markdown.Format).Text);
+
+            var both = new Html(AngleMarkup.Parse, Specs).Read("<table class=\"MsoTableGrid\" data-table-style=\"plain none\"><tr><td>a</td></tr></table>");
+            Assert.Equal("plain none", TableStyle.Text(both.Items.Find(item => item.Type == TableGrid.Type).Props));
+        }
+
+        // PR #284 review (thread at Html.cs:936): Word's Table Grid is the class token MsoTableGrid, split on any HTML
+        // whitespace (space, tab, line feed, form feed, carriage return), and only that exact token. Fails if a tab or a
+        // line break before it reads as the default look, or a longer class that holds it reads as Grid.
+        [Theory]
+        [Trait("Priority", "P2")]
+        [InlineData("MsoTableGrid", "grid")]
+        [InlineData("x\tMsoTableGrid", "grid")]
+        [InlineData("x\nMsoTableGrid\r", "grid")]
+        [InlineData("\fMsoTableGrid", "grid")]
+        [InlineData("MsoTableGridLight", "header")]
+        [InlineData("xMsoTableGrid", "header")]
+        public void Words_table_grid_class_is_read_as_one_whitespace_separated_token(string classes, string style)
+        {
+            var read = new Html(AngleMarkup.Parse, Specs).Read("<table class=\"" + classes + "\"><tr><td>a</td></tr></table>");
+            Assert.Equal(style, TableStyle.StyleOf(read.Items.Find(item => item.Type == TableGrid.Type).Props));
+        }
+
         // Shift+Enter's line break (U+2028) in a cell: Markdown writes it as <br> and reads it back.
         // Fails if Pipe or Cells drops it.
         [Fact]
@@ -575,7 +705,7 @@ namespace Editor.Core.NetTests
 
             room.Selects("A", 7, 8);
             var copied = a.Copy();
-            Assert.Equal("<table>\n<tr><td><p><b>a</b>b</p></td><td></td></tr>\n<tr><td></td><td><p>one</p><p>two</p></td></tr>\n</table>", copied.Text);
+            Assert.Equal("<table>\n<tr><td><p><b>a</b>b</p></td><td></td></tr>\n<tr><td></td><td><p>one</p><p>two</p></td></tr>\n</table>", Unstyled(copied.Text));
 
             var pasted = new Room("xy");
             var b = pasted.At("A");
@@ -810,6 +940,45 @@ namespace Editor.Core.NetTests
             Assert.Equal(Commands.TooDeep, seat.Status);
             seat.Execute(Commands.Paste(Markdown.Read("| p |\n| --- |").Items));
             Assert.Equal("", seat.Status);
+        }
+
+        // Review (#273, Commands.cs:136): a table pasted over a selection from one cell paragraph into the next takes a
+        // paragraph of its own on both sides, so a save writes the head, the table and the tail as three blocks.
+        // Fails if Paste measures the tail in the paragraph the selection starts in: the table then shares a paragraph
+        // with "ef", and Markdown, which writes a table only alone, drops it.
+        [Fact]
+        [Trait("Priority", "P0")]
+        public void A_table_pasted_over_two_cell_paragraphs_keeps_the_head_the_table_and_the_tail_apart()
+        {
+            var seat = new Session("D", "user-D", new Doc(), 0, Specs);
+            Assert.Null(seat.Edit(Markdown.File, Pair("", "Top")).Error);
+            Select(seat, Doc.Body, 4, 4);
+            seat.Execute(Commands.Table(1, 1));
+            var table = Doc.Body + "/" + seat.Doc.Open(Doc.Body).Items.Find(item => item.Type == TableGrid.Type).Id;
+            var grid = TableGrid.Of(seat.Doc, table, Specs);
+            var cell = TableGrid.Cell(table, grid.Rows[0], grid.Cols[0]);
+            Type(cell, "abc")(seat);
+            Select(seat, cell, 4, 4);
+            seat.Execute(Commands.Enter);
+            seat.Execute(Commands.Type("def"));
+            var items = seat.Doc.Open(cell).Items;
+            var a = items.FindIndex(i => i.Text == "a");
+            var d = items.FindIndex(i => i.Text == "d");
+            Select(seat, cell, a + 1, d + 1);
+            seat.Execute(Commands.Paste(Markdown.Read("| p |\n| --- |").Items));
+            Assert.Equal("", seat.Status);
+
+            var file = Layout.Save("Top\n", seat.Doc, Specs);
+            Assert.Contains("| p |", file);
+            var loaded = new Session("L", "user-L", new Doc(), 0, Specs);
+            Assert.Null(loaded.Edit(Markdown.File, Pair("", file)).Error);
+            var outer = Doc.Body + "/" + loaded.Doc.Open(Doc.Body).Items.Find(item => item.Type == TableGrid.Type).Id;
+            var back = TableGrid.Of(loaded.Doc, outer, Specs);
+            var flow = loaded.Doc.Open(TableGrid.Cell(outer, back.Rows[0], back.Cols[0]));
+            var paras = new List<string>();
+            foreach (var start in ParaText.Starts(flow, Specs)) paras.Add(ParaText.Text(flow, start, Specs));
+            Assert.Equal(new[] { "a", ParaText.Island, "ef" }, paras.ToArray());
+            Assert.Contains(flow.Items, item => item.Type == TableGrid.Type);
         }
 
         // Review F-010: a data picture in a table's cell, and one in a cell of a table nested in a cell, write as a label
@@ -1105,6 +1274,12 @@ namespace Editor.Core.NetTests
 
         // "Hello", then the table t in a paragraph of its own: rows r1, r2 and columns c1, c2. The
         // body is break 0, "Hello" 1-5, a break 6 and the table 7; b/t is a break 0, r1 1, r2 2, c1 3, c2 4.
+        /// <summary>A copy's HTML without the looks it puts on each cell (TableStyle.Cell).</summary>
+        internal static string Unstyled(string html)
+        {
+            return System.Text.RegularExpressions.Regex.Replace(html, " style=\"[^\"]*\"", "");
+        }
+
         private static Room WithTable()
         {
             return new Room("Hello", Seed(new[] { "r1", "r2" }, new[] { "c1", "c2" }));

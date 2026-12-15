@@ -274,7 +274,7 @@ namespace Editor.Control.View
             var equation = this.modes != null;
             var groups = !equation ? Editor.Core.Formats.Galleries.SmilesTemplates() : kind == "symbols" ? Editor.Core.Formats.Galleries.EquationSymbols() : Editor.Core.Formats.Galleries.EquationTemplates();
             this.galleryKind = kind;
-            this.gallery = IslandGallery.Build(kind, groups, this.renderers, (entry, group) => this.Put(entry, group.Whole));
+            this.gallery = IslandGallery.Build(kind, groups, this.renderers, (entry, group, keyed) => this.Put(entry, group.Whole, keyed));
             this.box.InsertBefore(this.gallery, this.source.NextSibling);
             this.box.QuerySelector("[data-test=island-" + kind + "]").SetAttribute("aria-expanded", "true");
             this.source.Focus();
@@ -294,8 +294,9 @@ namespace Editor.Control.View
         // (a molecule), then one input. An equation's goes in Word's linear form in Equation mode, else as LaTeX; a
         // template in linear form keeps a space on each side that touches text, so its operands stay its own ("2 a/b" is
         // 2 times a/b, "2a/b" is 2a over b); a command meeting a letter gets a space after it. Its pick is selected,
-        // so typing replaces it. A template closes the panel; symbols stay, to put several.
-        private void Put(Editor.Core.Formats.GalleryEntry entry, bool whole)
+        // so typing replaces it. A template closes the panel; symbols stay, to put several. A symbol a key put keeps the
+        // focus on its button, so the same key puts it again, at the caret the box keeps; Esc goes back to the box.
+        private void Put(Editor.Core.Formats.GalleryEntry entry, bool whole, bool keyed)
         {
             if (this.source == null) return;
             var value = this.source.Value;
@@ -312,7 +313,7 @@ namespace Editor.Control.View
             var pick = Editor.Core.Formats.GalleryEntry.Put(text);
             var plain = Editor.Core.Formats.GalleryEntry.Plain(text);
             this.source.Value = value.Substring(0, from) + plain + value.Substring(to);
-            this.source.Focus();
+            if (!keyed || template) this.source.Focus();
             area.SetSelectionRange(from + pick[0], from + pick[1]);
             if (template) this.CloseGallery();
             this.OnInput();

@@ -1,6 +1,7 @@
 namespace Editor.Control.View
 {
     using System;
+    using System.Collections.Generic;
     using System.Web.Html;
     using Editor.Control.Dom;
     using Editor.Core.Model;
@@ -57,15 +58,17 @@ namespace Editor.Control.View
         {
             var owned = this.OwnsSelection();
             var starts = ParaText.Starts(this.flow, this.specs);
+            var restarts = this.Restarts(this.flow, starts);
 
-            // A change in another flow, such as a note's text, shows in an island somewhere here.
+            // A change in another flow, such as a note's text, shows in an island somewhere here. A list item whose
+            // restart a change above it turned is drawn again too.
             var all = this.surface.ChildNodes.Length != starts.Count || touched.Beyond(this.flow.Path);
             var swapped = false;
             for (var i = 0; i < starts.Count; i++)
             {
-                if (!all && !this.IsUnder(touched, starts[i])) continue;
+                if (!all && !this.IsUnder(touched, starts[i]) && restarts[i] == (this.surface.ChildNodes[i].As<Element>().GetAttribute(Restart) != null)) continue;
 
-                var fresh = this.Render(starts[i]);
+                var fresh = this.Render(this.flow, starts[i], restarts[i]);
                 if (i >= this.surface.ChildNodes.Length)
                 {
                     this.surface.AppendChild(fresh);
@@ -499,12 +502,13 @@ namespace Editor.Control.View
             if (this.watch == null) return;
 
             var starts = ParaText.Starts(this.flow, this.specs);
+            var restarts = this.Restarts(this.flow, starts);
             var drawn = this.surface.ChildNodes.Length;
             string fault = null;
             for (var i = 0; fault == null && (i < drawn || i < starts.Count); i++)
             {
                 var dom = i < drawn ? this.surface.ChildNodes[i].As<Element>().OuterHTML : "nothing";
-                var fresh = i < starts.Count ? this.Render(starts[i]).OuterHTML : "nothing";
+                var fresh = i < starts.Count ? this.Render(this.flow, starts[i], restarts[i]).OuterHTML : "nothing";
                 if (dom != fresh) fault = "paragraph " + i + " | surface " + dom + " | fresh " + fresh;
             }
 
@@ -524,13 +528,33 @@ namespace Editor.Control.View
                 && touched.To(this.flow.Path) >= start;
         }
 
-        private Element Render(int start)
+        // The attribute of a first-level list item that starts a list of its own right after another (a numbered list
+        // under a bulleted one, 1. after I.): CSS counts it from 1 again.
+        private const string Restart = "data-restart";
+
+        // For each paragraph of flow, whether it is a first-level list item whose value is not that of the first-level
+        // item before it in the same run of list items, or that restarts (SpecTable.Restart): one list after another, as
+        // Markdown and Word have it.
+        private bool[] Restarts(Flow flow, List<int> starts)
         {
-            return this.Render(this.flow, start);
+            var restarts = new bool[starts.Count];
+            string top = null;
+            for (var i = 0; i < starts.Count; i++)
+            {
+                var head = ParaText.Head(flow, starts[i], this.specs);
+                var shape = head >= 0 ? flow.Items[head].Props : Props.Empty;
+                var list = shape.Get(SpecTable.List);
+                if (list == null) top = null;
+                if (list == null || shape.Get(SpecTable.Level) != null) continue;
+                restarts[i] = top != null && (top != list || shape.Get(SpecTable.Restart) != null);
+                top = list;
+            }
+
+            return restarts;
         }
 
-        // A paragraph of a flow, the body's or a cell's, with its islands.
-        private Element Render(Flow flow, int start)
+        // A paragraph of a flow, the body's or a cell's, with its islands; restart marks a list that starts after another.
+        private Element Render(Flow flow, int start, bool restart)
         {
             var paragraph = this.document.CreateElement("p");
             var items = flow.Items;
@@ -538,6 +562,7 @@ namespace Editor.Control.View
             // A paragraph's own look, a heading's say, is the paragraph rows of the item that holds its shape (ParaText.Head).
             var head = ParaText.Head(flow, start, this.specs);
             if (head >= 0) this.Draw(paragraph, items[head].Props, true);
+            if (restart) paragraph.SetAttribute(Restart, "true");
             this.Runs(paragraph, flow, start);
 
             // An empty block has no line box, so the caret could not enter it.
@@ -679,6 +704,7 @@ namespace Editor.Control.View
             var table = this.document.CreateElement("table");
             table.SetAttribute("data-test", "table");
             table.SetAttribute("class", "ed-table");
+            table.SetAttribute("data-tstyle", TableStyle.StyleOf(item.Props));
             if (grid.Rows.Count == 0 || grid.Cols.Count == 0) table.SetAttribute("style", "display: inline-table; width: 2em; height: 1em; border: 1px dashed;");
             else this.Sized(island, table, grid, item);
             var heights = this.Heights(grid, item);
@@ -696,12 +722,14 @@ namespace Editor.Control.View
                     cell.SetAttribute("data-test", "cell");
                     cell.SetAttribute("class", "ed-cell");
                     cell.SetAttribute("contenteditable", "true");
-                    cell.SetAttribute("style", "user-select: text;");
+                    cell.SetAttribute("style", "user-select: text; " + TableStyle.Cell(item.Props, r, c, grid.Rows.Count, false));
                     cell.SetAttribute("data-row", grid.Rows[r]);
                     cell.SetAttribute("data-col", grid.Cols[c]);
                     if (grid.Struck.IndexOf(grid.Rows[r]) >= 0 || grid.Struck.IndexOf(grid.Cols[c]) >= 0) cell.SetAttribute("data-struck", "true");
                     var text = this.Find(TableGrid.Cell(own, grid.Rows[r], grid.Cols[c]));
-                    foreach (var start in ParaText.Starts(text, this.specs)) cell.AppendChild(this.Render(text, start));
+                    var starts = ParaText.Starts(text, this.specs);
+                    var restarts = this.Restarts(text, starts);
+                    for (var k = 0; k < starts.Count; k++) cell.AppendChild(this.Render(text, starts[k], restarts[k]));
                     row.AppendChild(cell);
                 }
 

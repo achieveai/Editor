@@ -18,6 +18,12 @@ namespace Editor.Control.Dom
             return (DomInputEvent)(object)evt;
         }
 
+        /// <summary>True for a click a key made (Enter or Space on a button): a press counts at least one click.</summary>
+        public static bool ByKey(ElementEvent evt)
+        {
+            return ((DomMouseEvent)(object)evt).Detail == 0;
+        }
+
         public static DomClipboardEvent Clipboard(ElementEvent evt)
         {
             return (DomClipboardEvent)(object)evt;

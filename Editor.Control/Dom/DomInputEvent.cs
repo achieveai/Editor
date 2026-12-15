@@ -17,4 +17,13 @@ namespace Editor.Control.Dom
         public extern bool IsComposing
         { get; }
     }
+
+    /// <summary>The browser's MouseEvent, as "click" carries it.</summary>
+    [IgnoreNamespace, ScriptName("MouseEvent")]
+    public sealed class DomMouseEvent
+    {
+        /// <summary>The click count: 0 for a click a key made (Enter or Space on a button), 1 or more for a press.</summary>
+        public extern int Detail
+        { get; }
+    }
 }

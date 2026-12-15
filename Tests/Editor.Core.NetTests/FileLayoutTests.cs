@@ -76,6 +76,214 @@ namespace Editor.Core.NetTests
             Assert.DoesNotContain("\n", middle);
         }
 
+        // PR #284 review (thread at Markdown.cs:1193): only a & that starts a digit's reference (&#48; to &#57;) is
+        // escaped. Fails if the writer escapes any & before a # again: "a &#x;" would write "a \&#x;", so the block
+        // would read as raw text (locked) and a save of another block would still have to keep it byte-exact.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void An_ampersand_hash_that_is_no_digit_reference_stays_editable_and_byte_exact()
+        {
+            foreach (var text in new[] { "a &#x;\n", "a &#;\n", "a & # b\n" })
+            {
+                Assert.Equal("text", Shown(text, 1));
+                Assert.Equal(text, Saved(text, null, null));
+                Assert.Equal(text.Replace("a ", "a ZZ "), Saved(text, "a ", "a ZZ "));
+            }
+
+            Assert.Equal("a ZZ \\&#50;\n", Saved("a \\&#50;\n", "a ", "a ZZ "));
+        }
+
+        // PR #284 review round 3 (thread at Markdown.cs:1219): the previous writer escaped every & before a #, so its
+        // files hold "a \&#x;". Fails if that spelling locks the block, or a save with no edit changes its bytes; an edit
+        // writes the writer's own spelling, which reads as the same text.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void An_older_writers_escaped_ampersand_hash_stays_editable_and_byte_exact()
+        {
+            var text = "a \\&#x;\n";
+            Assert.Equal("text", Shown(text, 1));
+            Assert.Equal(text, Saved(text, null, null));
+            Assert.Equal("a ZZ &#x;\n", Saved(text, "a ", "a ZZ "));
+            Assert.Equal("a ZZ &#x;", ParaText.Text(Loaded("a ZZ &#x;\n").Doc.Open(Doc.Body), 0, Specs));
+        }
+
+        // PR #284 review round 3 (thread at Commands.cs:653): bullets made numbered above a numbered list save the next
+        // list's restart line, which reopens as an editable block, saves byte-exact, and keeps the lists apart.
+        // Fails if the restart line locks its block or is lost on a save.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_restarted_list_saves_its_line_and_reopens_editable()
+        {
+            var saved = Entered("- A\n\n- B\n\n1. C\n\n1. D\n", 1, Commands.Commands.ListStyle("number"));
+            Assert.Equal("1. A\n\n1. B\n\n<!-- list: restart -->\n1. C\n\n1. D\n", saved);
+            Assert.Equal("text", Shown(saved, 3));
+            Assert.Equal(saved, Saved(saved, null, null));
+            Assert.Equal(saved.Replace("C", "C2"), Saved(saved, "C", "C2"));
+        }
+
+        // PR #284 review round 5 (thread at Markdown.cs:719): a restart line right above "- - -" (a horizontal line, not a
+        // list item) is a paragraph of its text, and the list after the line does not restart. Fails if the reader takes
+        // the line for its list item (the open throws, or A restarts), or the file does not save byte-exact.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_restart_line_above_a_horizontal_line_stays_text_and_saves_byte_exact()
+        {
+            var text = "<!-- list: restart -->\n- - -\n\n1. A\n";
+            var flow = Loaded(text).Doc.Open(Doc.Body);
+            var starts = ParaText.Starts(flow, Specs);
+            Assert.Equal(3, starts.Count);
+            Assert.Equal("<!-- list: restart -->", ParaText.Text(flow, 0, Specs));
+            Assert.Equal(Markdown.Rule, flow.Items[ParaText.Head(flow, starts[1], Specs) + 1].Type);
+            Assert.Equal("number", flow.Items[ParaText.Head(flow, starts[2], Specs)].Props.Get(SpecTable.List));
+            Assert.Null(flow.Items[ParaText.Head(flow, starts[2], Specs)].Props.Get(SpecTable.Restart));
+            Assert.Equal(text, Saved(text, null, null));
+            Assert.Equal(text.Replace("A", "A2"), Saved(text, "A", "A2"));
+        }
+
+        // PR #284 review round 5 (thread at Markdown.cs:1262): typed "<!-- list: legal -->" (or a heading's style comment)
+        // with only its space after "<!--" in bold writes no ** there (no emphasis opens at a space), so its < is escaped
+        // as when it has no bold. Fails if the item reopens as Legal or the heading as a Title, with the comment's text
+        // gone.
+        [Theory]
+        [Trait("Priority", "P1")]
+        [InlineData("1. A\n", " <!-- list: legal -->", "1. A \\<!-- list: legal -->\n")]
+        [InlineData("# A\n", " <!-- style: title -->", "# A \\<!-- style: title -->\n")]
+        public void A_typed_comment_with_a_bold_space_stays_text(string file, string typed, string expected)
+        {
+            var seat = Loaded(file);
+            seat.Select(Sel.Caret(Doc.Body, 2));
+            seat.Execute(Commands.Commands.Type(typed));
+            seat.Select(new Sel(new Pos(Doc.Body, 7, Bias.Before), new Pos(Doc.Body, 8, Bias.Before)));
+            seat.Execute(Commands.Commands.Toggle(SpecTable.Bold));
+            Assert.Equal(SpecTable.On, seat.Doc.Open(Doc.Body).Items[7].Props.Get(SpecTable.Bold));
+            var saved = Layout.Save(file, seat.Doc, Specs);
+            Assert.Equal(expected, saved);
+
+            var flow = Loaded(saved).Doc.Open(Doc.Body);
+            Assert.Equal("A" + typed, ParaText.Text(flow, 0, Specs));
+            Assert.Equal(file[0] == '1' ? "number" : null, flow.Items[0].Props.Get(SpecTable.List));
+            Assert.Equal(file[0] == '#' ? "1" : null, flow.Items[0].Props.Get(SpecTable.Heading));
+            Assert.Equal("text", Shown(saved, 1));
+            Assert.Equal(saved, Saved(saved, null, null));
+        }
+
+        // PR #284 review round 3 (thread at Markdown.cs:803): text typed as "<!-- list: legal -->" at the end of a
+        // numbered item, after a Shift+Enter or on its one line, is text: the writer escapes its <, so it never reads
+        // back as the item's style. Fails if the item reopens as Legal or the comment leaves its text.
+        [Theory]
+        [Trait("Priority", "P1")]
+        [InlineData(true, "1. Scope\\\nNotice \\<!-- list: legal -->\n")]
+        [InlineData(false, "1. Scope Notice \\<!-- list: legal -->\n")]
+        public void A_typed_list_comment_in_a_numbered_item_stays_text(bool broken, string expected)
+        {
+            var typed = Commands.Commands.Type((broken ? "" : " ") + "Notice <!-- list: legal -->");
+            var saved = broken ? Entered("1. Scope\n", 6, Commands.Commands.Type(ParaText.Line), typed) : Entered("1. Scope\n", 6, typed);
+            Assert.Equal(expected, saved);
+
+            var back = Loaded(saved);
+            var flow = back.Doc.Open(Doc.Body);
+            Assert.Equal("Scope" + (broken ? ParaText.Line : " ") + "Notice <!-- list: legal -->", ParaText.Text(flow, 0, Specs));
+            Assert.Equal("number", flow.Items[0].Props.Get(SpecTable.List));
+            Assert.Equal("text", Shown(saved, 1));
+            Assert.Equal(saved, Layout.Save(saved, back.Doc, Specs));
+        }
+
+        // PR #284 review round 4 (threads at Markdown.cs:1216, 1365 and 436): a typed comment with a mark inside, a Legal
+        // item that holds a typed Legal comment, a typed heading style, and an older writer's plain paragraph that ends in a
+        // style comment all reopen editable, as their text, and save byte-exact; an edit keeps the bold. Fails if the
+        // writer escapes a comment the reader never takes (the bold one locks), the reader stops at the first comment
+        // (the Legal item reopens as 1.), or a typed heading style becomes the heading's.
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void Literal_comments_beside_real_ones_stay_text_editable_and_byte_exact()
+        {
+            var bold = "See <!-- **list**: legal -->\n";
+            Assert.Equal("text", Shown(bold, 1));
+            Assert.Equal(bold, Saved(bold, null, null));
+            var edited = Saved(bold, "See", "See it");
+            Assert.Equal("See it <!-- **list**: legal -->\n", edited);
+            var flow = Loaded(edited).Doc.Open(Doc.Body);
+            Assert.Equal("See it <!-- list: legal -->", ParaText.Text(flow, 0, Specs));
+            Assert.Equal(SpecTable.On, flow.Items[ParaText.Starts(flow, Specs)[0] + 1 + "See it <!-- ".Length].Props.Get(SpecTable.Bold));
+
+            var legal = "1. A \\<!-- list: legal --> <!-- list: legal -->\n";
+            flow = Loaded(legal).Doc.Open(Doc.Body);
+            Assert.Equal("A <!-- list: legal -->", ParaText.Text(flow, 0, Specs));
+            Assert.Equal(SpecTable.Legal, flow.Items[0].Props.Get(SpecTable.List));
+            Assert.Equal("text", Shown(legal, 1));
+            Assert.Equal(legal, Saved(legal, null, null));
+
+            var heading = Entered("# T\n", 2, Commands.Commands.Type(" <!-- style: title -->"));
+            Assert.Equal("# T \\<!-- style: title -->\n", heading);
+            flow = Loaded(heading).Doc.Open(Doc.Body);
+            Assert.Equal("1", flow.Items[0].Props.Get(SpecTable.Heading));
+            Assert.Equal("T <!-- style: title -->", ParaText.Text(flow, 0, Specs));
+            Assert.Equal(heading, Saved(heading, null, null));
+
+            var older = "See <!-- style: title -->\n";
+            Assert.Equal("text", Shown(older, 1));
+            Assert.Equal(older, Saved(older, null, null));
+        }
+
+        // PR #284 review (thread at Commands.cs:573): a list item's style comment ends the item's last line, so after a
+        // Shift+Enter it follows the line the break starts. Fails if the reader looks for it on the item's first line
+        // only: a Legal item with a line break would reopen as "1." with the comment in its text (and a locked block).
+        [Fact]
+        [Trait("Priority", "P1")]
+        public void A_styled_list_item_with_a_line_break_reopens_with_its_style_level_and_text()
+        {
+            var file = "1. Scope <!-- list: legal -->\n\n  1. Terms <!-- list: legal -->\n";
+            var saved = Entered(file, 12, Commands.Commands.Type(ParaText.Line), Commands.Commands.Type("Notice"));
+            Assert.Equal("1. Scope <!-- list: legal -->\n\n  1. Terms\\\nNotice <!-- list: legal -->\n", saved);
+
+            var back = Loaded(saved);
+            var flow = back.Doc.Open(Doc.Body);
+            var starts = ParaText.Starts(flow, Specs);
+            Assert.Equal("Terms" + ParaText.Line + "Notice", ParaText.Text(flow, starts[1], Specs));
+            Assert.Equal(SpecTable.Legal, flow.Items[ParaText.Head(flow, starts[1], Specs)].Props.Get(SpecTable.List));
+            Assert.Equal("2", flow.Items[ParaText.Head(flow, starts[1], Specs)].Props.Get(SpecTable.Level));
+            Assert.Equal("text", Shown(saved, 2));
+            Assert.Equal(saved, Layout.Save(saved, back.Doc, Specs));
+            Assert.Equal(saved.Replace("Notice", "Notice two"), Saved(saved, "Notice", "Notice two"));
+        }
+
+        // PR #284 review (thread at TableGrid.cs:447): a pipe table under a style comment the writer spells otherwise (a
+        // shorthand, the options in another order, the default look spelled out) stays editable, and a save with no edit
+        // keeps its bytes; an edit writes the writer's own line. Fails if such a comment locks the table, as it did when
+        // the block had to match the writer's line exactly.
+        [Theory]
+        [Trait("Priority", "P1")]
+        [InlineData("<!-- table style: grid -->", "<!-- table style: grid header-row banded-rows -->\n")]
+        [InlineData("<!-- table style: grid banded-rows header-row -->", "<!-- table style: grid header-row banded-rows -->\n")]
+        [InlineData("<!-- table style: header header-row banded-rows -->", "")]
+        [InlineData("<!-- table cols: 2* auto; style: plain -->", "<!-- table cols: 2* auto; style: plain header-row banded-rows -->\n")]
+        [InlineData("<!-- table cols: 2* auto; style: plain none -->", "<!-- table cols: 2* auto; style: plain none -->\n")]
+        public void A_pipe_table_under_a_style_comment_the_reader_knows_stays_editable(string comment, string written)
+        {
+            var text = "Intro\n\n" + comment + "\n| A | B |\n| --- | --- |\n| 1 | 2 |\n";
+            Assert.Equal("text", Shown(text, 2));
+            Assert.Equal(text, Saved(text, null, null));
+            Assert.Equal("Intro\n\n" + written + "| A | B |\n| --- | --- |\n| 1 | 22 |\n", Saved(text, "| 1 | 2 |", "| 1 | 22 |"));
+        }
+
+        // The same comment over a body the writer would change (an aligned delimiter), or naming a word the style reader
+        // does not know, still locks the table, so a save never drops what it cannot read.
+        [Theory]
+        [Trait("Priority", "P1")]
+        [InlineData("<!-- table style: grid -->\n| A | B |\n| :-- | --- |\n| 1 | 2 |\n")]
+        [InlineData("<!-- table style: fancy -->\n| A | B |\n| --- | --- |\n| 1 | 2 |\n")]
+        [InlineData("<!-- table style: grid header-row zebra -->\n| A | B |\n| --- | --- |\n| 1 | 2 |\n")]
+        [InlineData("<!-- table style: grid grid -->\n| A | B |\n| --- | --- |\n| 1 | 2 |\n")]
+        [InlineData("<!-- table style: grid; style: grid zebra -->\n| A | B |\n| --- | --- |\n| 1 | 2 |\n")]
+        [InlineData("<!-- table style: grid zebra; style: grid -->\n| A | B |\n| --- | --- |\n| 1 | 2 |\n")]
+        [InlineData("<!-- table style: grid; style: grid -->\n| A | B |\n| --- | --- |\n| 1 | 2 |\n")]
+        public void A_pipe_table_under_a_style_comment_with_what_the_reader_cannot_keep_stays_locked(string table)
+        {
+            var text = "Intro\n\n" + table;
+            Assert.StartsWith("raw:", Shown(text, 2));
+            Assert.Equal(text, Saved(text, null, null));
+        }
+
         // Line breaks in a file (PR #229): two spaces that end a line, a \ and an inline <br> (or
         // <br/>) read as Shift+Enter's break and keep the block editable, code spans too. An edited
         // block writes a break as a \ that ends the line; in a heading, and at a block's end, as

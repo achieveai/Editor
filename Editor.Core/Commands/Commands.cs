@@ -140,13 +140,14 @@ namespace Editor.Core.Commands
                 if (deep) return new Edit(new List<Op>(), sel, marks, TooDeep);
 
                 // A table or a horizontal line stands alone in its paragraph: one that would start or end the
-                // pasted run beside the caret paragraph's text gets a paragraph of its own.
+                // pasted run beside the caret paragraph's text gets a paragraph of its own. The text after the run is
+                // the tail of the paragraph the selection ends in, which may be a later one.
                 var starts = ParaText.Starts(flow, specs);
                 var start = starts[ParaText.IndexAt(starts, sel.From)];
+                var tail = starts[ParaText.IndexAt(starts, sel.To)];
                 var at = ParaText.ToVisible(flow, start, sel.From, specs);
-                var length = ParaText.Text(flow, start, specs).Length;
                 if ((kept[0].Type == TableGrid.Type || kept[0].Type == Markdown.Rule) && at > 0) kept.Insert(0, Item.OfBreak(Props.Empty));
-                if ((kept[kept.Count - 1].Type == TableGrid.Type || kept[kept.Count - 1].Type == Markdown.Rule) && ParaText.ToVisible(flow, start, sel.To, specs) < length) kept.Add(Item.OfBreak(Props.Empty));
+                if ((kept[kept.Count - 1].Type == TableGrid.Type || kept[kept.Count - 1].Type == Markdown.Rule) && ParaText.ToVisible(flow, tail, sel.To, specs) < ParaText.Text(flow, tail, specs).Length) kept.Add(Item.OfBreak(Props.Empty));
                 var pasted = kept.ToArray();
                 var shape = specs.Paragraph(items[0].Props);
                 var edit = Replace(sel, sel.From, pasted, specs, ids);
@@ -198,9 +199,19 @@ namespace Editor.Core.Commands
                     for (var c = 0; c < chars.Length; c++) items.Add(chars[c]);
                 }
 
-                var pasted = new Item[items.Count];
-                for (var i = 0; i < items.Count; i++) pasted[i] = items[i];
-                return pasted.Length == 0 ? new Edit(new List<Op>(), sel, marks) : Replace(sel, sel.From, pasted, specs, ids);
+                if (items.Count == 0) return new Edit(new List<Op>(), sel, marks);
+
+                // Beside a table, an image, a SMILES or a horizontal line alone in its paragraph, the text takes a
+                // paragraph of its own, as typed text does (Type): after it, a break goes ahead of the text; before it,
+                // the text goes above in a new paragraph; on the -1 line, the text stays there and the object gets a break.
+                var start = starts[ParaText.IndexAt(starts, sel.From)];
+                var left = sel.To > sel.From || !IsBlock(flow, start, specs) ? -1 : ParaText.ToVisible(flow, start, sel.From, specs);
+                if (left == 1 || (left == 0 && start >= 0)) items.Insert(0, Item.OfBreak(shape));
+                else if (left == 0) items.Add(Item.OfBreak(specs.Paragraph(head < 0 ? Props.Empty : flow.Items[head].Props)));
+                var pasted = items.ToArray();
+                if (left != 0) return Replace(sel, sel.From, pasted, specs, ids);
+                if (start < 0) return new Edit(Replace(sel, sel.From, pasted, specs, ids).Ops, Sel.Caret(sel.Path, sel.From + pasted.Length - 1), null);
+                return new Edit(new List<Op> { new InsertOp(sel.Path, start, pasted) }, Sel.Caret(sel.Path, start + pasted.Length), null);
             };
         }
 
@@ -233,6 +244,10 @@ namespace Editor.Core.Commands
 
             var ops = new List<Op>();
             ops.Add(new SetOp(flow.Path, Math.Max(start, 0), ParaText.End(flow, start, specs), SpecTable.List, null));
+            if (Shape(flow, start, specs, SpecTable.ListOutline) != null) ops.Add(new SetOp(flow.Path, Math.Max(start, 0), ParaText.End(flow, start, specs), SpecTable.ListOutline, null));
+            // Taking the list off ends its restart too, so numbering put back later never starts a list again unasked (PR #284 round 9).
+            // Sent even when there is none here: another seat's Tab may be writing one (round 10).
+            ops.Add(new SetOp(flow.Path, Math.Max(start, 0), ParaText.End(flow, start, specs), SpecTable.Restart, null));
             return new Edit(ops, sel, marks);
         }
 
@@ -492,8 +507,11 @@ namespace Editor.Core.Commands
         /// at once give one level. One Set per run of neighbouring paragraphs that get the same
         /// level, over their whole spans. A paragraph whose level does not change is left alone.
         /// An outdent that changes none of them has the note <see cref="FirstLevel"/>. A list item that moves also takes its
-        /// new level's numbering, as in Word: that of the item before it at that level in the same list, else, when it has
-        /// its old level's default (<see cref="LevelList"/>), the new level's default.
+        /// new level's numbering, as in Word: that of the item before it at that level in the same list, else that of the
+        /// list's outline (<see cref="OutlineOf"/>), else, when it has its old level's default (<see cref="LevelList"/>),
+        /// the new level's default. A list item goes in at most one level below the list item right above it (as Markdown
+        /// nests a list), so no item shows a level no item holds (Legal's 1.0.1.); an outdent takes the list items after
+        /// the selection out with it as far as that needs.
         /// </summary>
         public static Command Indent(int delta)
         {
@@ -505,23 +523,71 @@ namespace Editor.Core.Commands
                 var last = ParaText.IndexAt(starts, sel.To);
                 var ops = new List<Op>();
                 var lists = new List<Op>();
+                var restarts = new List<Op>();
+                var handing = new List<int>();
+                var leaving = false;
+
+                // The level of the list item right above the paragraph at hand, as it will be; 0 when that is no list item.
+                var above = first > 0 && Shape(flow, starts[first - 1], specs, SpecTable.List) != null ? SpecTable.LevelOf(Shape(flow, starts[first - 1], specs, SpecTable.Level)) : 0;
                 for (var p = first; p <= last; p++)
                 {
                     var now = Shape(flow, starts[p], specs, SpecTable.Level);
+                    var list = Shape(flow, starts[p], specs, SpecTable.List);
                     var level = Math.Max(1, Math.Min(SpecTable.Levels, SpecTable.LevelOf(now) + delta));
+                    if (list != null && above > 0 && delta > 0) level = Math.Max(SpecTable.LevelOf(now), Math.Min(level, above + 1));
+                    above = list != null ? level : 0;
                     var value = SpecTable.LevelValue(level);
                     if (value == now) continue;
 
                     Grow(ops, flow, starts[p], SpecTable.Level, value, specs);
-                    var list = Shape(flow, starts[p], specs, SpecTable.List);
                     if (list == null) continue;
+                    leaving = leaving || now == null;
+                    if (now == null && Shape(flow, starts[p], specs, SpecTable.Restart) != null) handing.Add(p);
                     var sibling = Sibling(flow, starts, first - 1, level, specs);
-                    var next = sibling ?? (list == LevelList(SpecTable.LevelOf(now)) ? LevelList(level) : list);
+                    var outline = sibling == null ? OutlineOf(flow, starts, p, specs) : -1;
+                    var next = sibling ?? (outline >= 0 ? SpecTable.OutlineAt(outline, level) : list == LevelList(SpecTable.LevelOf(now)) ? LevelList(level) : list);
                     if (next != list) Grow(lists, flow, starts[p], SpecTable.List, next, specs);
                 }
 
+                // An outdent takes the list items after the selection out with it as far as they must, so none sits more
+                // than one level below the list item right above it (Legal's 1. then 1.0.1. for a parent no item holds).
+                for (var p = last + 1; delta < 0 && above > 0 && p < starts.Count; p++)
+                {
+                    var list = Shape(flow, starts[p], specs, SpecTable.List);
+                    var now = SpecTable.LevelOf(Shape(flow, starts[p], specs, SpecTable.Level));
+                    if (list == null || now <= above + 1) break;
+                    above++;
+                    Grow(ops, flow, starts[p], SpecTable.Level, SpecTable.LevelValue(above), specs);
+                    var sibling = Sibling(flow, starts, first - 1, above, specs);
+                    var outline = sibling == null ? OutlineOf(flow, starts, p, specs) : -1;
+                    var next = sibling ?? (outline >= 0 ? SpecTable.OutlineAt(outline, above) : list == LevelList(now) ? LevelList(above) : list);
+                    if (next != list) Grow(lists, flow, starts[p], SpecTable.List, next, specs);
+                }
+
+                // A first-level item that starts a list of its own (SpecTable.Restart) and goes in hands that to the next
+                // first-level item of its own list after the selection, so the items after it still never join the list
+                // above (PR #284 round 5). With none (plain text or the end next, or another list), it keeps it: no one
+                // reads a deeper item's restart, and Shift+Tab brings it back out still starting its own list (round 6).
+                var handed = -1;
+                foreach (var item in handing)
+                {
+                    var run = ListRun(flow, starts, item, specs);
+                    var q = last + 1;
+                    while (q <= run[1] && !Top(flow, starts[q], specs)) q++;
+                    if (q > run[1]) continue;
+                    Grow(restarts, flow, starts[item], SpecTable.Restart, null, specs);
+                    Restarting(restarts, flow, starts[q], specs);
+                    handed = q;
+                }
+
+                // The next first-level item that started a list of its own stays one when the first-level items that kept
+                // it apart go in: when it would join the list above (the same value, list items between), it restarts, so
+                // a decimal D after a Legal C that goes in still reads 1, not A's next number (PR #284 round 9).
+                if (leaving) Boundary(restarts, flow, starts, first, last, handed, specs);
+
                 var note = ops.Count == 0 && delta < 0 ? FirstLevel : null;
                 ops.AddRange(lists);
+                ops.AddRange(restarts);
                 return new Edit(ops, sel, marks, note);
             };
         }
@@ -529,15 +595,95 @@ namespace Editor.Core.Commands
         /// <summary>A numbered list's default numbering at a level, as Word cycles it: 1. a. i., then again.</summary>
         public static string LevelList(int level)
         {
-            var row = (level - 1) % 3;
-            return row == 0 ? "number" : row == 1 ? "a." : "i.";
+            return SpecTable.OutlineAt(0, level);
+        }
+
+        /// <summary>
+        /// The Multilevel List menu: outline <paramref name="outline"/> (<see cref="SpecTable.Outlines"/>) on the
+        /// paragraphs the selection touches, each its level's list value. When they are all list items, on the whole list
+        /// around them too (its run of list items), as Word sets a list's multilevel numbering. Each item keeps the pick
+        /// (<see cref="SpecTable.ListOutline"/>), so Tab follows it on a list with no first-level item. Below 0, no list on
+        /// the selection's paragraphs, as the list menu's None.
+        /// </summary>
+        public static Command Outline(int outline)
+        {
+            if (outline < 0) return ListStyle(null);
+            return (doc, sel, marks, specs, ids) =>
+            {
+                var flow = doc.Open(sel.Path);
+                var starts = ParaText.Starts(flow, specs);
+                var first = ParaText.IndexAt(starts, sel.From);
+                var last = ParaText.IndexAt(starts, sel.To);
+                var whole = true;
+                for (var p = first; p <= last; p++) whole = whole && Shape(flow, starts[p], specs, SpecTable.List) != null;
+                if (whole)
+                {
+                    first = ListRun(flow, starts, first, specs)[0];
+                    last = ListRun(flow, starts, last, specs)[1];
+                }
+                var ops = new List<Op>();
+                var picks = new List<Op>();
+                var name = SpecTable.OutlineName(outline);
+                if (whole) Apart(ops, flow, starts, first, last, SpecTable.OutlineAt(outline, 1), specs);
+                for (var p = first; p <= last; p++)
+                {
+                    var value = SpecTable.OutlineAt(outline, SpecTable.LevelOf(Shape(flow, starts[p], specs, SpecTable.Level)));
+                    if (Shape(flow, starts[p], specs, SpecTable.List) != value) Grow(ops, flow, starts[p], SpecTable.List, value, specs);
+                    if (Shape(flow, starts[p], specs, SpecTable.ListOutline) != name) Grow(picks, flow, starts[p], SpecTable.ListOutline, name, specs);
+                }
+
+                ops.AddRange(picks);
+                return new Edit(ops, sel, marks);
+            };
+        }
+
+        /// <summary>
+        /// The outline (an index of <see cref="SpecTable.Outlines"/>) the list around paragraph <paramref name="p"/>
+        /// follows: one its items carry from the Multilevel List menu (<see cref="SpecTable.ListOutline"/>) while every
+        /// item fits it, else, for a list with a first-level item, the first whose value at each level is that of every
+        /// item of the list (its run of list items) at that level. A list with no first-level item and no pick names
+        /// none, so a deeper "A." or "1." chosen by hand keeps its style on Tab. -1 when p is no list item or no outline
+        /// fits (a Circle alone).
+        /// </summary>
+        public static int OutlineOf(Flow flow, List<int> starts, int p, SpecTable specs)
+        {
+            if (Shape(flow, starts[p], specs, SpecTable.List) == null) return -1;
+            var run = ListRun(flow, starts, p, specs);
+            var first = run[0];
+            var last = run[1];
+            var top = false;
+            for (var q = first; q <= last; q++)
+            {
+                var picked = SpecTable.OutlineNamed(Shape(flow, starts[q], specs, SpecTable.ListOutline));
+                if (picked >= 0 && Fits(flow, starts, first, last, picked, specs)) return picked;
+                top = top || Top(flow, starts[q], specs);
+            }
+
+            for (var t = 0; top && t < SpecTable.Outlines.Length; t++)
+            {
+                if (Fits(flow, starts, first, last, t, specs)) return t;
+            }
+
+            return -1;
+        }
+
+        // Whether every list item from first to last has outline t's value at its level.
+        private static bool Fits(Flow flow, List<int> starts, int first, int last, int t, SpecTable specs)
+        {
+            for (var q = first; q <= last; q++)
+            {
+                if (Shape(flow, starts[q], specs, SpecTable.List) != SpecTable.OutlineAt(t, SpecTable.LevelOf(Shape(flow, starts[q], specs, SpecTable.Level)))) return false;
+            }
+
+            return true;
         }
 
         /// <summary>
         /// The list menu: <paramref name="value"/> on the paragraphs the selection touches. When they are all list items of
         /// one level, it also goes on that level's other items in the same list (the list items around them), as Word sets
-        /// a list level's numbering; deeper and shallower items keep theirs. No list takes only the selection's paragraphs
-        /// off.
+        /// a list level's numbering; deeper and shallower items keep theirs. A list ends where a first-level item has
+        /// another value (a bulleted list beside a numbered one). No list takes only the selection's paragraphs off, and their restarts. The
+        /// items it sets lose a Multilevel pick (<see cref="SpecTable.ListOutline"/>): a hand-picked "A." is no outline.
         /// </summary>
         public static Command ListStyle(string value)
         {
@@ -554,17 +700,109 @@ namespace Editor.Core.Commands
                     whole = whole && Shape(flow, starts[p], specs, SpecTable.List) != null && Shape(flow, starts[p], specs, SpecTable.Level) == level;
                 }
 
-                while (whole && first > 0 && Shape(flow, starts[first - 1], specs, SpecTable.List) != null) first--;
-                while (whole && last < starts.Count - 1 && Shape(flow, starts[last + 1], specs, SpecTable.List) != null) last++;
+                if (whole)
+                {
+                    first = ListRun(flow, starts, first, specs)[0];
+                    last = ListRun(flow, starts, last, specs)[1];
+                }
                 var ops = new List<Op>();
+                var picks = new List<Op>();
+                if (whole && level == null) Apart(ops, flow, starts, first, last, value, specs);
                 for (var p = first; p <= last; p++)
                 {
                     if (whole && Shape(flow, starts[p], specs, SpecTable.Level) != level) continue;
                     if (Shape(flow, starts[p], specs, SpecTable.List) != value) Grow(ops, flow, starts[p], SpecTable.List, value, specs);
+                    if (Shape(flow, starts[p], specs, SpecTable.ListOutline) != null) Grow(picks, flow, starts[p], SpecTable.ListOutline, null, specs);
+                    // A list taken off sends its restart clear even with none here: another seat's Tab may be writing one
+                    // (round 10). Plain text with none sends nothing, so None there leaves Undo and Redo alone (round 11).
+                    if (value == null && (Shape(flow, starts[p], specs, SpecTable.List) != null || Shape(flow, starts[p], specs, SpecTable.Restart) != null)) Grow(picks, flow, starts[p], SpecTable.Restart, null, specs);
                 }
 
+                ops.AddRange(picks);
                 return new Edit(ops, sel, marks);
             };
+        }
+
+        // The list around list item p, as its first and last paragraph: its run of list items, cut before and after the
+        // first-level items whose value is not that of the first-level item p sits under (else the first one after it),
+        // so a bulleted list and a numbered one that touch are two lists, as Markdown and Word have them; and before a
+        // first-level item that restarts (SpecTable.Restart).
+        private static int[] ListRun(Flow flow, List<int> starts, int p, SpecTable specs)
+        {
+            var first = p;
+            var last = p;
+            while (first > 0 && Shape(flow, starts[first - 1], specs, SpecTable.List) != null) first--;
+            while (last < starts.Count - 1 && Shape(flow, starts[last + 1], specs, SpecTable.List) != null) last++;
+            string root = null;
+            for (var q = p; q >= first && root == null; q--) if (Top(flow, starts[q], specs)) root = Shape(flow, starts[q], specs, SpecTable.List);
+            for (var q = p + 1; q <= last && root == null; q++) if (Top(flow, starts[q], specs)) root = Shape(flow, starts[q], specs, SpecTable.List);
+            // Back to the earliest first-level item of root value before another one, with the deeper items under it; the
+            // deeper items ahead of every first-level one go with it too. On to the next first-level item of another value.
+            var from = p;
+            for (var q = p; q >= first; q--)
+            {
+                if (!Top(flow, starts[q], specs))
+                {
+                    if (q == first) from = first;
+                    continue;
+                }
+
+                if (Shape(flow, starts[q], specs, SpecTable.List) != root) break;
+                from = q;
+                if (Shape(flow, starts[q], specs, SpecTable.Restart) != null) break;
+            }
+
+            var to = p;
+            while (to < last && !(Top(flow, starts[to + 1], specs) && (Shape(flow, starts[to + 1], specs, SpecTable.List) != root || Shape(flow, starts[to + 1], specs, SpecTable.Restart) != null))) to++;
+            return new[] { from, to };
+        }
+
+        // A list command that gives the list from first to last the first-level value root keeps the lists that touch it
+        // apart: when the list right below, or the one right above, has that first-level value too, the later of the two
+        // starts a list of its own (SpecTable.Restart), so the shared value never joins them (PR #284 round 3).
+        private static void Apart(List<Op> ops, Flow flow, List<int> starts, int first, int last, string root, SpecTable specs)
+        {
+            var above = first - 1;
+            while (above >= 0 && Shape(flow, starts[above], specs, SpecTable.List) != null && !Top(flow, starts[above], specs)) above--;
+            if (above >= 0 && Shape(flow, starts[above], specs, SpecTable.List) == root && Shape(flow, starts[first], specs, SpecTable.Restart) == null)
+            {
+                ops.Add(new SetOp(flow.Path, Math.Max(starts[first], 0), ParaText.End(flow, starts[first], specs), SpecTable.Restart, SpecTable.On));
+            }
+
+            if (last + 1 < starts.Count && Shape(flow, starts[last + 1], specs, SpecTable.List) == root && Shape(flow, starts[last + 1], specs, SpecTable.Restart) == null)
+            {
+                ops.Add(new SetOp(flow.Path, starts[last + 1], ParaText.End(flow, starts[last + 1], specs), SpecTable.Restart, SpecTable.On));
+            }
+        }
+
+        // After Tab put the first-level list items from first to last deeper: the first first-level item after them (over
+        // deeper list items), unless it was handed a restart, starts a list again when it started one before (its list
+        // began at it) and would now join the first-level item above the selection (list items between, the same value).
+        private static void Boundary(List<Op> ops, Flow flow, List<int> starts, int first, int last, int handed, SpecTable specs)
+        {
+            var q = last + 1;
+            while (q < starts.Count && Shape(flow, starts[q], specs, SpecTable.List) != null && !Top(flow, starts[q], specs)) q++;
+            if (q >= starts.Count || q == handed || Shape(flow, starts[q], specs, SpecTable.List) == null) return;
+            if (Shape(flow, starts[q], specs, SpecTable.Restart) != null || ListRun(flow, starts, q, specs)[0] != q) return;
+            for (var p = first; p <= last; p++) if (Shape(flow, starts[p], specs, SpecTable.List) == null) return;
+            var above = first - 1;
+            while (above >= 0 && Shape(flow, starts[above], specs, SpecTable.List) != null && !Top(flow, starts[above], specs)) above--;
+            if (above < 0 || Shape(flow, starts[above], specs, SpecTable.List) != Shape(flow, starts[q], specs, SpecTable.List)) return;
+            Restarting(ops, flow, starts[q], specs);
+        }
+
+        // Tab's restart on an item outside the selection, a Set that yields: where another seat's list removal clears it
+        // (always sent, Lift and ListStyle), the clear wins in either order, so no hidden restart waits on a non-list
+        // paragraph for numbering put back later (PR #284 round 10).
+        private static void Restarting(List<Op> ops, Flow flow, int start, SpecTable specs)
+        {
+            ops.Add(new SetOp(flow.Path, Math.Max(start, 0), ParaText.End(flow, start, specs), SpecTable.Restart, SpecTable.On, true));
+        }
+
+        // A paragraph at the first level.
+        private static bool Top(Flow flow, int start, SpecTable specs)
+        {
+            return Shape(flow, start, specs, SpecTable.Level) == null;
         }
 
         // The list of the nearest list item at level before paragraph p in the same list: walking back over list items, up

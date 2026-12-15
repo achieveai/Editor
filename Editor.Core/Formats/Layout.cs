@@ -130,6 +130,14 @@ namespace Editor.Core.Formats
                 if ((first == back.Count && first == keys.Count) || pieces.Count == 0) return text;
                 if (first >= pieces.Count || widened.IndexOf(first) >= 0) return null;
 
+                // A line that now starts the file as "---" opens front matter when a later "---" closes it (a block
+                // above it was deleted): it is written "***", as the writer writes a first line (Markdown.Write).
+                if (first == 0 && Trimmed(pieces[0]) == "---")
+                {
+                    pieces[0] = "***" + Feeds(pieces[0]);
+                    continue;
+                }
+
                 // A kept block whose neighbours changed what it reads as (a "2." no longer after a
                 // "1.") is first written as the editor has it; then it gets a blank line after it.
                 var fresh = match[first] >= 0 && widened.IndexOf(-1 - first) < 0;
