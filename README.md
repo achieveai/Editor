@@ -33,6 +33,11 @@ dotnet pack Editor.sln -c Release -o out
 
 The browser tests install Playwright's Chromium on their first run.
 
+`pwsh scripts/ci.ps1` runs all of the above the way CI does and checks what it made (the NScript pins agree, each test
+run executed tests and skipped none, the packages hold their files and depend on the exact pinned NScript packages).
+CI runs it on every push (`.github/workflows/ci.yml`, our own Windows runners) and keeps the packages for 7 days; nothing
+is published.
+
 ## NScript version
 
 `Editor.Core` and `Editor.Control` ship as DLLs. A host's NScript compiler reads the syntax tree each DLL carries, in a
