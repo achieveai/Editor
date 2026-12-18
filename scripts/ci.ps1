@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Builds, tests and packs the editor the way CI does, then checks what it made. Run it in pwsh, from anywhere.
 
@@ -68,6 +68,8 @@ if ($problems.Count -eq 0) {
     try {
         $ok = Invoke-Step 'dotnet tool restore' { dotnet tool restore }
         if ($ok) { $ok = Invoke-Step 'dotnet build Editor.sln' { dotnet build Editor.sln -nologo -v:q } }
+        # The size gate: Model/ and Ops/ name no property key (the demo bundle must exist: Editor.Sln built it).
+        if ($ok) { $ok = Invoke-Step 'scripts/line-counts.ps1' { & (Join-Path $root 'scripts/line-counts.ps1') -RequireBundle } }
         foreach ($suite in @(
                 @{ Label = 'Editor.Core.NetTests'; Project = 'Tests/Editor.Core.NetTests/Editor.Core.NetTests.csproj' },
                 @{ Label = 'Editor.UnitTests.Runner'; Project = 'Tests/Editor.UnitTests.Runner/Editor.UnitTests.Runner.csproj' })) {

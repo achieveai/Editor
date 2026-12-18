@@ -46,7 +46,9 @@ jobs:
 
       - name: Test the check scripts
         shell: pwsh
-        run: ./scripts/ci.Tests.ps1
+        run: |
+          ./scripts/ci.Tests.ps1
+          ./scripts/line-counts.Tests.ps1
 
       - name: Build, test and pack
         shell: pwsh
