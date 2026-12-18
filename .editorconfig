@@ -1,0 +1,47 @@
+################################################################################
+# AgentWorkBench .editorconfig
+#
+# Authoritative source for indentation, charset, and line-ending conventions
+# across editors. Git enforces the same rules on commit via .gitattributes —
+# the two files must agree.
+#
+# Rule of thumb: everything is UTF-8 + LF, except files that Windows-native
+# tools refuse to read as LF (.sln, .bat, .cmd, .ps1) — those stay CRLF.
+################################################################################
+
+root = true
+
+# ---- Defaults for every file ----
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+# ---- C# / VB / F# ----
+[*.{cs,vb,fs,fsx}]
+indent_size = 4
+
+# ---- MSBuild / project files ----
+[*.{csproj,vbproj,fsproj,proj,props,targets}]
+indent_size = 2
+
+# ---- JSON / YAML / XML / config ----
+[*.{json,yml,yaml,xml,config}]
+indent_size = 2
+
+# ---- Markdown ----
+[*.md]
+# Markdown sometimes uses trailing spaces for hard line breaks
+trim_trailing_whitespace = false
+
+# ---- Windows-native files: must be CRLF ----
+[*.{sln,bat,cmd,ps1,psm1,psd1}]
+end_of_line = crlf
+
+# ---- POSIX shell scripts: must be LF ----
+[*.sh]
+end_of_line = lf
+indent_size = 2

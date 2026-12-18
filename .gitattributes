@@ -1,0 +1,82 @@
+################################################################################
+# AgentWorkBench .gitattributes
+#
+# Git's view of line endings — must agree with .editorconfig.
+#
+#   * text=auto eol=lf
+#       Auto-detect text vs binary. Text files are stored as LF in the repo
+#       AND checked out as LF in the working tree on every OS. This eliminates
+#       the "core.autocrlf needs configuring per developer" class of bugs.
+#
+#   Windows-native files (.sln/.bat/.cmd/.ps1*) override to CRLF — some tools
+#   in the Windows ecosystem still choke on LF in these formats.
+#
+#   POSIX shell scripts (.sh) override to LF explicitly so they survive a
+#   Windows checkout with mis-set core.autocrlf.
+################################################################################
+
+# Defaults — LF in repo and working tree
+* text=auto eol=lf
+
+# ---- Source ----
+*.cs         text diff=csharp
+*.vb         text
+*.fs         text diff=fsharp
+*.fsx        text diff=fsharp
+*.razor      text
+*.cshtml     text
+*.vbhtml     text
+
+# ---- Build / project ----
+*.csproj     text
+*.vbproj     text
+*.fsproj     text
+*.proj       text
+*.props      text
+*.targets    text
+*.nuspec     text
+*.config     text
+*.runsettings text
+
+# ---- Config / docs / data ----
+*.json       text
+*.yml        text
+*.yaml       text
+*.xml        text
+*.toml       text
+*.md         text
+*.txt        text
+
+# ---- Windows-native: force CRLF ----
+*.sln        text eol=crlf
+*.bat        text eol=crlf
+*.cmd        text eol=crlf
+*.ps1        text eol=crlf
+*.psm1       text eol=crlf
+*.psd1       text eol=crlf
+
+# ---- POSIX shell: force LF ----
+*.sh         text eol=lf
+Makefile     text eol=lf
+makefile     text eol=lf
+Dockerfile   text eol=lf
+*.dockerfile text eol=lf
+
+# ---- Binary ----
+*.png        binary
+*.jpg        binary
+*.jpeg       binary
+*.gif        binary
+*.ico        binary
+*.svg        text
+*.pdf        binary
+*.dll        binary
+*.exe        binary
+*.snk        binary
+*.pfx        binary
+*.zip        binary
+*.7z         binary
+*.gz         binary
+*.tar        binary
+*.nupkg      binary
+*.snupkg     binary
