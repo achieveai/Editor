@@ -52,8 +52,12 @@ jobs:
         shell: pwsh
         run: ./scripts/ci.ps1 -OutDir (Join-Path $env:RUNNER_TEMP 'editor-out')
 
+      # An upload is a convenience, not a check: the org's artifact storage is shared (Free plan) and can be full, which
+      # fails the upload and must not fail a build that passed. The warning step says so.
       - name: Upload the packages
+        id: upload-packages
         if: success()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: editor-packages
@@ -61,10 +65,18 @@ jobs:
           retention-days: 7
 
       - name: Upload the test results
+        id: upload-results
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: editor-test-results
           path: ${{ runner.temp }}/editor-out/test-results
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Report a failed artifact upload
+        if: always() && (steps.upload-packages.outcome == 'failure' || steps.upload-results.outcome == 'failure')
+        run: |
+          "::warning title=Artifacts not uploaded::An artifact upload failed (the organization's artifact storage may be full); this run's packages or TRX files are not kept."
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding UTF8 -Value "> **Warning:** an artifact upload failed; this run's packages or test results are not kept."
