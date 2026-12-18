@@ -57,6 +57,11 @@ function Invoke-Step([string] $Label, [scriptblock] $Command) {
 
 if ($problems.Count -eq 0) {
     if (Test-Path -LiteralPath $OutDir) { Remove-Item -LiteralPath $OutDir -Recurse -Force }
+    # NuGet.config lists $env:LOCAL_NUGET_FEED as an optional extra source, but an unset variable is not skipped: NuGet
+    # reads the text %LOCAL_NUGET_FEED% as a folder that does not exist (NU1301). Point it at an empty one.
+    if (-not $env:LOCAL_NUGET_FEED -or -not (Test-Path -LiteralPath $env:LOCAL_NUGET_FEED)) {
+        $env:LOCAL_NUGET_FEED = (New-Item -ItemType Directory -Path (Join-Path $OutDir 'no-local-feed') -Force).FullName
+    }
     $packages = Join-Path $OutDir 'packages'
     $results = Join-Path $OutDir 'test-results'
     Push-Location $root
