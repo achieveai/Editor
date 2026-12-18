@@ -1,0 +1,82 @@
+# Build, test and pack the editor on every push, on our own runners from achieveai/self-hosted-runners (never
+# GitHub-hosted ones). The Windows VMs (restricted-windows, ephemeral-sandbox) are reset to a clean baseline after each
+# job. NScript's packages restore from nuget.org; no local feed is needed.
+#
+# Packages are made and kept for 7 days, never pushed: publishing is a later step (README.md).
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, test and pack
+    runs-on: [self-hosted, Windows, X64, restricted-windows, ephemeral-sandbox]
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      DOTNET_NOLOGO: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+
+      # Cs2Jsc (the NScript compiler) runs on the .NET 8 runtime; the projects build with SDK 9.
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+
+      # The NScript test adapter installs Playwright Chromium through pwsh; the sandbox only has Windows PowerShell.
+      # 7.6+ ships as a .NET 10 tool, which SDK 9 cannot install.
+      - name: Install PowerShell 7
+        run: |
+          dotnet tool install --global PowerShell --version 7.5.11
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:USERPROFILE '.dotnet\tools')
+
+      - name: Test the check scripts
+        shell: pwsh
+        run: ./scripts/ci.Tests.ps1
+
+      - name: Build, test and pack
+        shell: pwsh
+        run: ./scripts/ci.ps1 -OutDir (Join-Path $env:RUNNER_TEMP 'editor-out')
+
+      # An upload is a convenience, not a check: the org's artifact storage is shared (Free plan) and can be full, which
+      # fails the upload and must not fail a build that passed. The warning step says so.
+      - name: Upload the packages
+        id: upload-packages
+        if: success()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-packages
+          path: ${{ runner.temp }}/editor-out/packages/*.nupkg
+          retention-days: 7
+
+      - name: Upload the test results
+        id: upload-results
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-test-results
+          path: ${{ runner.temp }}/editor-out/test-results
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Report a failed artifact upload
+        if: always() && (steps.upload-packages.outcome == 'failure' || steps.upload-results.outcome == 'failure')
+        run: |
+          "::warning title=Artifacts not uploaded::An artifact upload failed (the organization's artifact storage may be full); this run's packages or TRX files are not kept."
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding UTF8 -Value "> **Warning:** an artifact upload failed; this run's packages or test results are not kept."
