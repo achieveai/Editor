@@ -1,0 +1,9 @@
+<Project>
+
+  <!-- In the AchieveAi.Editor.Control package: where its web files are (see Editor.Assets.props in the editor's
+       source, which sets the same property for a host that builds the editor from source). -->
+  <PropertyGroup>
+    <EditorStaticAssetsDir>$(MSBuildThisFileDirectory)..\staticassets\</EditorStaticAssetsDir>
+  </PropertyGroup>
+
+</Project>

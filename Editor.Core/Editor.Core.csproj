@@ -1,9 +1,14 @@
 <Project Sdk="Mcqdb.NScript.Sdk">
 
+  <!-- The editor's model, ops and file formats. Plain logic: no DOM, no references. Editor.Core.Net builds the same
+       sources for .NET. -->
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <RootNamespace>Editor.Core</RootNamespace>
     <AssemblyName>Editor.Core</AssemblyName>
+    <IsPackable>true</IsPackable>
+    <PackageId>AchieveAi.Editor.Core</PackageId>
+    <Description>The co-edited WYSIWYG editor's core for NScript: document model, operations, rebase and the Markdown and HTML formats.</Description>
   </PropertyGroup>
 
 </Project>

@@ -1,0 +1,14 @@
+<Project>
+
+  <!--
+    The editor's own targets root: it imports nothing above this folder (see Directory.Build.props).
+    A packable project ships the folder's README.md, and Editor.Control ships the static files a host page loads
+    (as staticassets/ in its package). The package's build file, AchieveAi.Editor.Control.props, only sets
+    EditorStaticAssetsDir to that folder; the host copies the files (README.md, "Host page contract").
+  -->
+
+  <ItemGroup Condition="'$(IsPackable)' == 'true'">
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+
+</Project>

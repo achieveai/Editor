@@ -10,7 +10,7 @@
     <GenerateJs>True</GenerateJs>
     <RootNamespace>Editor.UnitTests</RootNamespace>
     <AssemblyName>Editor.UnitTests</AssemblyName>
-    <!-- The test bundle stays in this project's own bin, out of the StaticContent tree the hosts serve. -->
+    <!-- The test bundle stays in this project's own bin, out of any folder a host serves. -->
     <JsOutputPath>$(MSBuildThisFileDirectory)bin\$(Configuration)\netstandard2.1\</JsOutputPath>
   </PropertyGroup>
 

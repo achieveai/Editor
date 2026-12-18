@@ -1,0 +1,14 @@
+{
+  "name": "awb-math",
+  "private": true,
+  "description": "Build source of the editor's Editor.Control/wwwroot/js/awb-math.js. See README.md.",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "unicodemathml": "1.0.7"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.2"
+  }
+}

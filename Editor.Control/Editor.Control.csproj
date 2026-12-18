@@ -1,13 +1,25 @@
 <Project Sdk="Mcqdb.NScript.Sdk">
 
+  <!-- The editor in the browser: its view, input, toolbar and table tools, on Editor.Core. -->
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <RootNamespace>Editor.Control</RootNamespace>
     <AssemblyName>Editor.Control</AssemblyName>
+    <IsPackable>true</IsPackable>
+    <PackageId>AchieveAi.Editor.Control</PackageId>
+    <Description>The co-edited WYSIWYG editor for NScript pages: view, input, toolbar and table tools, with its stylesheet and math library.</Description>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Editor.Core\Editor.Core.csproj" />
+  </ItemGroup>
+
+  <!-- The web files a host serves (Editor.Assets.props), and the build file that tells a package's host where they are. -->
+  <ItemGroup>
+    <None Remove="wwwroot\**;AchieveAi.Editor.Control.props" />
+    <None Include="wwwroot\**\*" Pack="true" PackagePath="staticassets\%(RecursiveDir)%(Filename)%(Extension)" />
+    <!-- Beside the project, not in a build\ folder: the repo's .gitignore ignores every build\ folder. -->
+    <None Include="AchieveAi.Editor.Control.props" Pack="true" PackagePath="build;buildTransitive" />
   </ItemGroup>
 
 </Project>

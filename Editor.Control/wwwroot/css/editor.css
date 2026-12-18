@@ -1,0 +1,283 @@
+/*
+  The editor's default look (AchieveAi.Editor.Control). A host page links it, then may restyle on top.
+  The document is the element the editor mounts on (class ed-doc); the toolbar, its menus (hung off <body>), the
+  object popover and the table tools are the editor's own elements. AgentWorkBench draws its own look in awb.css.
+*/
+/* The toolbar (EditorToolbar). */
+.ed-toolbar { display: flex; flex-wrap: nowrap; align-items: stretch; gap: 0; padding: 4px 6px; overflow: hidden; color: #222; background: #fafafa; border-bottom: 1px solid #e2e2e2; }
+.ed-grp { flex: none; display: flex; flex-direction: column; padding: 0 6px; border-right: 1px solid #e2e2e2; }
+.ed-grp-body { flex: 1; display: flex; gap: 2px; align-items: flex-start; }
+.ed-grp-label { margin-top: 2px; color: #777; font-size: 11px; text-align: center; white-space: nowrap; }
+.ed-col, .ed-rows { display: flex; flex-direction: column; gap: 2px; }
+.ed-row { display: flex; gap: 2px; }
+/* Two-row groups (Font, Paragraph) sit on one grid: 28 px cells; a command with a ▾ takes two, its icon in the first, the ▾ in the second. */
+.ed-full .ed-row > .ed-tool { box-sizing: border-box; width: 28px; min-width: 28px; padding: 0; }
+/* Bullets' split button: the icon and its ▾ read as one button; the ▾ is narrow, as Word's. Numbering carries a small ▾ inside. */
+.ed-split { display: flex; }
+.ed-full .ed-row > .ed-split > .ed-tool:first-child { box-sizing: border-box; width: 28px; min-width: 28px; padding: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.ed-full .ed-row > .ed-split > .ed-split-caret { box-sizing: border-box; width: 15px; min-width: 15px; padding: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.ed-row > .ed-tool > .ed-caret svg, .ed-split-caret > .ed-caret svg { width: 8px; height: 8px; stroke-width: 1.8; }
+.ed-full .ed-row > .ed-tool:has(.ed-caret) { width: 43px; justify-content: center; gap: 3px; padding: 0; }
+.ed-full .ed-row > .ed-tool > .ed-caret { margin-left: 0; display: flex; }
+.ed-mini .ed-split { display: contents; }
+.ed-tool { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 28px; height: 28px; padding: 0 6px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
+.ed-tool svg { flex: none; }
+.ed-ink-bg { fill: #fafafa; }
+.ed-menu .ed-ink-bg { fill: #fff; }
+.ed-tool:hover { background: #ececec; }
+.ed-tool:focus-visible { outline: 2px solid #2f6feb; outline-offset: 1px; }
+.ed-tool[aria-pressed="true"], .ed-tool[aria-expanded="true"] { background: #dde8fb; border-color: #a9c1ee; color: #0d3c91; }
+.ed-tool[aria-disabled="true"] { opacity: .4; cursor: default; background: transparent; }
+.ed-tool[hidden], .ed-gone, .ed-off { display: none; }
+.ed-wide { justify-content: flex-start; height: 24px; font-size: 13px; }
+.ed-big { flex-direction: column; justify-content: flex-start; gap: 2px; height: 58px; min-width: 48px; padding-top: 3px; font-size: 12px; }
+.ed-caret { display: inline-flex; margin-left: -2px; }
+.ed-caret svg { width: 10px; height: 10px; stroke-width: 1.8; }
+.ed-grp-clipboard .ed-caret { display: none; }
+.ed-grp-clipboard:has(.ed-gone) .ed-caret { display: inline-flex; }
+.ed-bare .ed-lbl { display: none; }
+.ed-bare .ed-wide { justify-content: center; height: 28px; }
+.ed-col3 { display: grid; grid-auto-flow: column; grid-template-rows: 28px 28px; gap: 2px 4px; align-content: start; }
+.ed-col3 .ed-wide { height: 28px; }
+.ed-tool-bold { font-weight: 700; }
+.ed-tool-italic { font-style: italic; font-family: Georgia, serif; }
+.ed-tool-underline { text-decoration: underline; }
+.ed-tool-strike { text-decoration: line-through; }
+.ed-tiles { display: flex; gap: 4px; }
+.ed-tile { width: 92px; height: 58px; padding: 4px 6px; border: 1px solid #ddd; border-radius: 4px; background: #fff; color: inherit; font: inherit; font-size: 13px; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+.ed-tile:hover { border-color: #a9c1ee; }
+.ed-tile[aria-pressed="true"] { border-color: #2f6feb; box-shadow: inset 0 0 0 1px #2f6feb; }
+.ed-tile-1, .ed-menu-item.ed-tile-1 { font-size: 14px; font-weight: 700; }
+.ed-tile-2, .ed-menu-item.ed-tile-2 { font-size: 13px; font-weight: 700; }
+.ed-tile-3, .ed-menu-item.ed-tile-3 { font-size: 12px; font-weight: 700; }
+.ed-tile-4, .ed-menu-item.ed-tile-4, .ed-tile-5, .ed-menu-item.ed-tile-5, .ed-tile-6, .ed-menu-item.ed-tile-6 { font-size: 12px; font-weight: 700; color: #1f4e8c; }
+.ed-tile-6, .ed-menu-item.ed-tile-6 { font-style: italic; }
+.ed-tile-title, .ed-menu-item.ed-tile-title { font-size: 18px; }
+.ed-tile-subtitle, .ed-menu-item.ed-tile-subtitle { color: #666; letter-spacing: .5px; }
+.ed-tile-quote, .ed-menu-item.ed-tile-quote { font-style: italic; color: #555; }
+.ed-tile-strong, .ed-menu-item.ed-tile-strong { font-weight: 700; }
+.ed-tile-code, .ed-menu-item.ed-tile-code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.ed-arrows { display: flex; flex-direction: column; border: 1px solid #ddd; border-radius: 4px; background: #fff; }
+.ed-arrows .ed-tool { min-width: 20px; height: 19px; padding: 0 2px; border-radius: 0; }
+.ed-arrows svg { width: 12px; height: 12px; }
+.ed-tool-style { height: 28px; padding: 0 6px; border: 1px solid #d0d0d0; border-radius: 6px; background: #fff; font: inherit; font-size: 14px; }
+.ed-full .ed-mini-only, .ed-full .ed-mode { display: none; }
+.ed-full .ed-mode:not([hidden]) { display: inline-flex; flex: none; align-self: flex-end; margin-left: auto; min-width: 20px; height: 20px; padding: 0; }
+.ed-mini { flex-wrap: wrap; align-items: center; gap: 2px; }
+.ed-mini .ed-grp, .ed-mini .ed-grp-body, .ed-mini .ed-col, .ed-mini .ed-rows, .ed-mini .ed-row { display: contents; }
+.ed-mini .ed-grp-label, .ed-mini .ed-tiles, .ed-mini .ed-arrows, .ed-mini .ed-dots, .ed-mini .ed-lbl, .ed-mini .ed-grp .ed-tool:not(.ed-m) { display: none; }
+.ed-mini .ed-m { order: var(--ed-o); }
+.ed-mini .ed-wide { height: 28px; }
+.ed-mini .ed-msep { margin-left: 9px; position: relative; }
+.ed-mini .ed-msep::before { content: ""; position: absolute; left: -6px; top: 6px; bottom: 6px; border-left: 1px solid #d8d8d8; }
+.ed-mini .ed-mode { margin-left: auto; order: 30; }
+.ed-mini .ed-link-box { order: 40; }
+.ed-menu { position: fixed; z-index: 50; display: flex; flex-direction: column; min-width: 160px; max-height: 70vh; overflow: auto; padding: 4px; color: #222; background: #fff; border: 1px solid #d0d0d0; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.14); font-size: 14px; }
+/* Word's Bullet and Numbering libraries: a title, then tiles. */
+.ed-menu-lib { min-width: 0; max-width: calc(100vw - 8px); box-sizing: border-box; padding: 6px; }
+.ed-lib-title { padding: 2px 4px 6px; font-size: 12px; font-weight: 600; color: #555; }
+.ed-lib { display: grid; gap: 6px; }
+.ed-lib-num { grid-template-columns: repeat(4, minmax(0, 76px)); }
+.ed-lib-bullet { grid-template-columns: repeat(7, minmax(0, 40px)); }
+.ed-menu-item.ed-lib-tile { min-width: 0; flex-direction: column; align-items: stretch; justify-content: center; gap: 6px; padding: 6px 8px; border: 1px solid #d8d8d8; border-radius: 3px; background: #fff; }
+.ed-lib-num .ed-menu-item.ed-lib-tile { height: 76px; }
+.ed-lib-outline { grid-template-columns: repeat(4, minmax(0, 84px)); }
+.ed-lib-outline .ed-menu-item.ed-lib-tile { height: 76px; }
+.ed-lib-outline .ed-lib-mark { text-align: left; }
+.ed-lib-bullet .ed-menu-item.ed-lib-tile { height: 40px; padding: 0; align-items: center; }
+.ed-menu-item.ed-lib-tile[aria-checked="true"] { border-color: #2f6feb; background: #dde8fb; }
+.ed-menu-item.ed-lib-tile:hover { border-color: #2f6feb; }
+.ed-menu-item.ed-lib-tile:focus { outline: 2px solid #2f6feb; outline-offset: 1px; }
+.ed-lib-line { display: flex; align-items: center; gap: 4px; font-size: 11px; line-height: 1; }
+.ed-lib-mark { min-width: 16px; text-align: right; }
+.ed-lib-bar { flex: 1; height: 2px; background: #9a9a9a; border-radius: 1px; }
+.ed-lib-none { align-self: center; font-size: 13px; }
+.ed-lib-glyph { font-size: 18px; line-height: 1; }
+.ed-menu-grid { min-width: 0; }
+.ed-sym { display: grid; grid-template-columns: repeat(10, 28px); gap: 2px; padding: 2px; }
+.ed-menu-item.ed-sym-cell { width: 28px; height: 28px; padding: 0; justify-content: center; font-size: 16px; }
+.ed-grid-label { padding: 2px 4px 6px; font-size: 13px; color: #444; }
+.ed-grid { display: grid; grid-template-columns: repeat(10, 16px); gap: 3px; padding: 0 4px 4px; }
+.ed-menu-item.ed-grid-cell { width: 16px; height: 16px; padding: 0; border: 1px solid #c8c8c8; border-radius: 2px; background: #fff; }
+.ed-menu-item.ed-grid-cell.ed-on { border-color: #2f6feb; background: #dde8fb; }
+.ed-menu-item.ed-grid-cell:focus { outline: 2px solid #2f6feb; outline-offset: 0; }
+.ed-menu-item { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border: 0; border-radius: 5px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ed-menu-item:hover, .ed-menu-item:focus { background: #eef3fd; outline: none; }
+.ed-menu-item[aria-checked="true"] { background: #dde8fb; color: #0d3c91; }
+.ed-menu-label { flex: 1; }
+.ed-menu-key { color: #888; font-size: 12px; }
+.ed-menu-glyph { display: inline-flex; justify-content: center; width: 16px; }
+.ed-menu-sep { height: 1px; margin: 4px 6px; background: #e4e4e4; }
+.ed-menu-tiles { flex-direction: row; flex-wrap: wrap; gap: 6px; max-width: 436px; padding: 8px; }
+.ed-menu-tiles .ed-menu-item { width: 100px; height: 58px; border: 1px solid #ddd; border-radius: 4px; }
+.ed-menu-tiles .ed-menu-item:focus-visible { outline: 2px solid #2f6feb; outline-offset: 1px; }
+.ed-menu-tiles .ed-menu-item[aria-checked="true"] { border-color: #2f6feb; box-shadow: inset 0 0 0 1px #2f6feb; }
+.ed-link-box { display: inline-flex; gap: 4px; align-items: center; margin-left: 6px; }
+.ed-link-box[hidden] { display: none; }
+.ed-link-box input { width: 16em; height: 28px; padding: 0 8px; border: 1px solid #a9c1ee; border-radius: 6px; font: inherit; font-size: 14px; }
+
+/* The document. Bold is a look of text runs; paragraph shapes are drawn on each paragraph's <p>. */
+.ed-doc p { margin: 0 0 8px; }
+.ed-doc span.bold, .ed-doc del.bold { font-weight: 700; }
+.ed-doc span.italic, .ed-doc del.italic { font-style: italic; }
+.ed-doc span.underline { text-decoration-line: underline; }
+.ed-doc span.strike { text-decoration-line: line-through; }
+.ed-doc span.underline.strike, .ed-doc del.underline { text-decoration-line: underline line-through; }
+.ed-doc span.sup, .ed-doc del.sup { vertical-align: super; font-size: .75em; }
+.ed-doc span.sub, .ed-doc del.sub { vertical-align: sub; font-size: .75em; }
+.ed-doc span.highlight, .ed-doc del.highlight { background: #ffe866; color: #1b1b1b; }
+.ed-doc span.code, .ed-doc del.code { font-family: ui-monospace, Consolas, monospace; font-size: .9em; background: rgba(127, 127, 127, .16); border-radius: 3px; }
+.ed-doc p.heading { font-size: 1.6em; font-weight: 700; line-height: 1.25; margin: 12px 0 8px; }
+.ed-doc p[data-heading="2"] { font-size: 1.3em; }
+.ed-doc p[data-heading="3"] { font-size: 1.1em; }
+.ed-doc p[data-heading="4"], .ed-doc p[data-heading="5"], .ed-doc p[data-heading="6"] { font-size: 1em; color: #1f4e8c; }
+.ed-doc p[data-heading="6"] { font-style: italic; }
+.ed-doc p[data-heading="title"] { font-size: 2.1em; font-weight: 400; }
+.ed-doc p[data-heading="subtitle"] { font-size: 1.15em; font-weight: 400; color: #666; letter-spacing: .5px; }
+.ed-doc p.quote { border-left: 3px solid #b0b0b0; padding-left: 12px; color: #444; }
+.ed-doc p.list { padding-left: 2em; margin-bottom: 4px; }
+.ed-doc p.list::before { display: inline-block; min-width: 2em; margin-left: -2em; }
+/* A counter per level, n1 to n9: a paragraph that is no list item starts them all again, an item the deeper ones, a bullet its own level too. */
+.ed-doc p:not([data-list]) { counter-reset: n1 n2 n3 n4 n5 n6 n7 n8 n9; }
+.ed-doc p[data-list] { --ed-n: n1; counter-increment: n1; counter-reset: n2 n3 n4 n5 n6 n7 n8 n9; }
+.ed-doc p[data-list][data-level="2"] { --ed-n: n2; counter-increment: n2; counter-reset: n3 n4 n5 n6 n7 n8 n9; }
+.ed-doc p[data-list][data-level="3"] { --ed-n: n3; counter-increment: n3; counter-reset: n4 n5 n6 n7 n8 n9; }
+.ed-doc p[data-list][data-level="4"] { --ed-n: n4; counter-increment: n4; counter-reset: n5 n6 n7 n8 n9; }
+.ed-doc p[data-list][data-level="5"] { --ed-n: n5; counter-increment: n5; counter-reset: n6 n7 n8 n9; }
+.ed-doc p[data-list][data-level="6"] { --ed-n: n6; counter-increment: n6; counter-reset: n7 n8 n9; }
+.ed-doc p[data-list][data-level="7"] { --ed-n: n7; counter-increment: n7; counter-reset: n8 n9; }
+.ed-doc p[data-list][data-level="8"] { --ed-n: n8; counter-increment: n8; counter-reset: n9; }
+.ed-doc p[data-list][data-level="9"] { --ed-n: n9; counter-increment: n9; counter-reset: none; }
+/* A list right after another (data-restart: 1. under I., or under bullets) counts from 1 again. */
+.ed-doc p[data-list][data-restart] { counter-reset: n1 n2 n3 n4 n5 n6 n7 n8 n9; }
+.ed-doc p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"]) { counter-increment: none; counter-reset: n1 n2 n3 n4 n5 n6 n7 n8 n9; }
+.ed-doc p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="2"] { counter-increment: none; counter-reset: n2 n3 n4 n5 n6 n7 n8 n9; }
+.ed-doc p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="3"] { counter-increment: none; counter-reset: n3 n4 n5 n6 n7 n8 n9; }
+.ed-doc p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="4"] { counter-increment: none; counter-reset: n4 n5 n6 n7 n8 n9; }
+.ed-doc p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="5"] { counter-increment: none; counter-reset: n5 n6 n7 n8 n9; }
+.ed-doc p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="6"] { counter-increment: none; counter-reset: n6 n7 n8 n9; }
+.ed-doc p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="7"] { counter-increment: none; counter-reset: n7 n8 n9; }
+.ed-doc p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="8"] { counter-increment: none; counter-reset: n8 n9; }
+.ed-doc p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="9"] { counter-increment: none; counter-reset: n9; }
+/* A numbered item: its counter (1 a A i I) and suffix (. ) or none) from its list value, such as "a)". */
+.ed-doc p[data-list]:not([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])::before { content: counter(var(--ed-n), var(--ed-t, decimal)) var(--ed-s, "."); }
+.ed-doc p[data-list^="a"] { --ed-t: lower-alpha; }
+.ed-doc p[data-list^="A"] { --ed-t: upper-alpha; }
+.ed-doc p[data-list^="i"] { --ed-t: lower-roman; }
+.ed-doc p[data-list^="I"] { --ed-t: upper-roman; }
+.ed-doc p[data-list$=")"] { --ed-s: ")"; }
+.ed-doc p[data-list="1"], .ed-doc p[data-list="a"], .ed-doc p[data-list="A"], .ed-doc p[data-list="i"], .ed-doc p[data-list="I"] { --ed-s: ""; }
+.ed-doc p[data-list="bullet"]::before { content: "\2022"; }
+/* A chosen bullet style draws its glyph at every level. */
+.ed-doc p[data-list="circle"]::before { content: "\25CB"; }
+.ed-doc p[data-list="square"]::before { content: "\25A0"; }
+.ed-doc p[data-list="diamond"]::before { content: "\25C6"; }
+.ed-doc p[data-list="arrow"]::before { content: "\27A2"; }
+.ed-doc p[data-list="check"]::before { content: "\2713"; }
+/* Legal numbering (1. 1.1. 1.1.1.): every level's counter down to the item's own, after the numbered rule above. */
+.ed-doc p[data-list="legal"]::before { min-width: 1.6em; padding-right: .4em; }
+.ed-doc p[data-list="legal"]:not([data-level])::before { content: counter(n1) "."; }
+.ed-doc p[data-list="legal"][data-level="2"]::before { content: counter(n1) "." counter(n2) "."; }
+.ed-doc p[data-list="legal"][data-level="3"]::before { content: counter(n1) "." counter(n2) "." counter(n3) "."; }
+.ed-doc p[data-list="legal"][data-level="4"]::before { content: counter(n1) "." counter(n2) "." counter(n3) "." counter(n4) "."; }
+.ed-doc p[data-list="legal"][data-level="5"]::before { content: counter(n1) "." counter(n2) "." counter(n3) "." counter(n4) "." counter(n5) "."; }
+.ed-doc p[data-list="legal"][data-level="6"]::before { content: counter(n1) "." counter(n2) "." counter(n3) "." counter(n4) "." counter(n5) "." counter(n6) "."; }
+.ed-doc p[data-list="legal"][data-level="7"]::before { content: counter(n1) "." counter(n2) "." counter(n3) "." counter(n4) "." counter(n5) "." counter(n6) "." counter(n7) "."; }
+.ed-doc p[data-list="legal"][data-level="8"]::before { content: counter(n1) "." counter(n2) "." counter(n3) "." counter(n4) "." counter(n5) "." counter(n6) "." counter(n7) "." counter(n8) "."; }
+.ed-doc p[data-list="legal"][data-level="9"]::before { content: counter(n1) "." counter(n2) "." counter(n3) "." counter(n4) "." counter(n5) "." counter(n6) "." counter(n7) "." counter(n8) "." counter(n9) "."; }
+.ed-doc p[data-list="bullet"][data-level="2"]::before, .ed-doc p[data-list="bullet"][data-level="5"]::before, .ed-doc p[data-list="bullet"][data-level="8"]::before { content: "\25E6"; }
+.ed-doc p[data-list="bullet"][data-level="3"]::before, .ed-doc p[data-list="bullet"][data-level="6"]::before, .ed-doc p[data-list="bullet"][data-level="9"]::before { content: "\25AA"; }
+.ed-doc p[data-level="2"] { margin-left: 2em; }
+.ed-doc p[data-level="3"] { margin-left: 4em; }
+.ed-doc p[data-level="4"] { margin-left: 6em; }
+.ed-doc p[data-level="5"] { margin-left: 8em; }
+.ed-doc p[data-level="6"] { margin-left: 10em; }
+.ed-doc p[data-level="7"] { margin-left: 12em; }
+.ed-doc p[data-level="8"] { margin-left: 14em; }
+.ed-doc p[data-level="9"] { margin-left: 16em; }
+.ed-doc p[data-align="center"] { text-align: center; }
+.ed-doc p[data-align="right"] { text-align: right; }
+/* A link is a span, not an <a>: a click in the editor would navigate. */
+.ed-doc [data-link] { color: #1565c0; text-decoration: underline; }
+.ed-doc del { text-decoration: line-through; background: #fde3b4; }
+/* Islands: objects the browser does not edit (an equation, a table). A click opens the popover. */
+.ed-island { display: inline-block; margin: 0 2px; padding: 0 4px; border: 1px solid #c9b27a; border-radius: 3px; background: #fffbea; cursor: pointer; }
+.ed-island:not([data-drawn])::after { content: attr(data-text); }
+.ed-island:where([data-text=""]:not([data-type="image"], [data-type="rule"])) { min-width: 1em; min-height: 1em; outline: 1px dotted #8a6d3b; }
+/* A horizontal line: a block band (easy to click) with a 1 px line through its middle. */
+.ed-island[data-type="rule"] { display: block; height: 1px; margin: 6px 0; padding: 6px 0; border: 0; border-radius: 0; background: linear-gradient(#9a9a9a, #9a9a9a) center / 100% 1px no-repeat; }
+.ed-island[data-picked] { outline: 2px solid #2f6feb; outline-offset: 1px; }
+/* An equation reads as text, as in Word: its frame shows only on hover (and its outline when picked). */
+.ed-island[data-type="math"] { border-color: transparent; background: transparent; }
+.ed-island[data-type="math"]:hover { border-color: #c9b27a; background: #fffbea; }
+/* A Display equation (alone in its paragraph) is centred on its line; a new, empty one is a dashed box to type in. */
+p:has(> .ed-island[data-display]) { text-align: center; }
+.ed-island[data-type="math"][data-text=""] { border: 1px dashed #c9b27a; min-width: 1.5em; min-height: 1.1em; vertical-align: middle; }
+.ed-math-display { margin-left: 8px; }
+.ed-island[data-locked] { display: block; white-space: pre-wrap; font: 12px/1.4 ui-monospace, Consolas, monospace; cursor: default; }
+.ed-popover { z-index: 10; display: flex; flex-direction: column; gap: 4px; padding: 6px; background: #fff; border: 1px solid #888; border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.2); box-sizing: border-box; overflow: auto; }
+.ed-source { field-sizing: content; width: 18em; max-width: 100%; box-sizing: border-box; resize: none; font: inherit; }
+.ed-preview { min-height: 1.4em; padding: 2px 4px; background: #fffbea; overflow-wrap: anywhere; }
+/* An equation's popover: Equation (Word's linear form) | LaTeX, and a note line. */
+.ed-math-modes { display: flex; flex-wrap: wrap; gap: 2px; }
+.ed-math-modes button { padding: 1px 8px; border: 1px solid #ccc; border-radius: 4px; background: #fff; font: inherit; font-size: 12px; cursor: pointer; }
+.ed-math-modes button[aria-pressed="true"] { background: #dde8fb; border-color: #a9c1ee; color: #0d3c91; }
+.ed-math-note { color: #8a4b00; font-size: 12px; }
+.ed-math-note:empty { display: none; }
+/* The popover's Symbols / Templates panel: a heading and a grid of buttons per group. */
+.ed-gallery { width: 26em; max-width: 100%; max-height: 15em; overflow: auto; padding: 2px 4px 4px; border: 1px solid #ddd; border-radius: 4px; box-sizing: border-box; }
+.ed-gallery-head { margin: 4px 2px 2px; color: #666; font-size: 11px; }
+.ed-gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(7em, 1fr)); gap: 2px; }
+.ed-gallery-symbols { grid-template-columns: repeat(auto-fill, 2em); }
+.ed-gallery-symbols .ed-gallery-item { font-size: 16px; }
+.ed-gallery-rows { grid-template-columns: 1fr; }
+.ed-gallery-rows .ed-gallery-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; }
+.ed-gallery-name { color: #666; font-size: 11px; }
+.ed-gallery-item { min-height: 2em; padding: 2px 4px; border: 1px solid transparent; border-radius: 3px; background: none; color: inherit; font: inherit; font-size: 14px; cursor: pointer; overflow: hidden; }
+.ed-gallery-item:hover, .ed-gallery-item:focus-visible { border-color: #a9c1ee; background: #eef3fd; }
+.ed-math-modes button.ed-gallery-open[aria-expanded="true"] { background: #dde8fb; border-color: #a9c1ee; color: #0d3c91; }
+.ed-table { border-collapse: collapse; }
+.ed-cell { border: 1px solid #b9a26a; min-width: 4em; height: 1.5em; padding: 2px 6px; background: #fff; }
+.ed-cell[data-struck] { text-decoration: line-through; background: #fde3b4 !important; }
+.ed-cell > p { margin: 0; }
+.ed-popover [data-test^="table-"] { font-size: 12px; }
+/* Table tools (TableTools): bars, + buttons and resize handles float beside the table; the menu opens from them. */
+.ed-island[data-type="table"] { margin: 30px 0 4px; }
+.ed-tt { position: fixed; left: 0; top: 0; width: 0; height: 0; z-index: 30; }
+.ed-tt > * { position: fixed; box-sizing: border-box; margin: 0; padding: 0; }
+.ed-tt-bar { border: 0; border-radius: 3px; background: rgba(47, 111, 235, .12); cursor: pointer; }
+.ed-tt-bar:hover { background: rgba(47, 111, 235, .35); }
+.ed-tt-bar[data-struck] { background: rgba(214, 120, 0, .35); }
+.ed-tt-add { border: 1px solid #a9c1ee; border-radius: 50%; background: #fff; color: #2f6feb; font: 700 12px/14px sans-serif; text-align: center; cursor: pointer; opacity: .6; }
+.ed-tt-add:hover { opacity: 1; background: #2f6feb; color: #fff; transform: scale(1.2); }
+.ed-tt-corner, .ed-tt-cell { border: 1px solid #c8c8c8; border-radius: 4px; background: #fff; font: 11px/14px sans-serif; text-align: center; cursor: pointer; }
+.ed-tt-cell { opacity: .7; }
+.ed-tt-cell:hover, .ed-tt-corner:hover { opacity: 1; background: #eef3fd; }
+.ed-tt-col-resize { cursor: col-resize; touch-action: none; }
+.ed-tt-row-resize { cursor: row-resize; touch-action: none; }
+.ed-tt-resize:hover { background: rgba(47, 111, 235, .45); }
+.ed-tt-bar:focus, .ed-tt-add:focus, .ed-tt-corner:focus, .ed-tt-cell:focus { outline: 2px solid #2f6feb; outline-offset: 2px; opacity: 1; }
+.ed-tt-bar:focus { background: rgba(47, 111, 235, .35); }
+.ed-tt-guide { background: #2f6feb; pointer-events: none; }
+.ed-tt-menu { position: fixed; z-index: 31; display: flex; flex-direction: column; min-width: 14em; max-height: calc(100vh - 8px); box-sizing: border-box; overflow-y: auto; padding: 4px; background: #fff; border: 1px solid #c8c8c8; border-radius: 6px; box-shadow: 0 4px 12px rgba(0, 0, 0, .18); font-size: 13px; }
+.ed-tt-menu[hidden] { display: none; }
+.ed-tt-item { padding: 5px 8px; border: 0; border-radius: 4px; background: transparent; text-align: left; font: inherit; cursor: pointer; }
+.ed-tt-item:hover, .ed-tt-item:focus-visible { background: #eef3fd; outline: none; }
+.ed-tt-size { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; padding: 6px 4px 2px; border-top: 1px solid #eee; }
+.ed-tt-size-label { flex: 0 0 100%; color: #666; font-size: 12px; }
+.ed-tt-kind { padding: 2px 8px; border: 1px solid #d0d0d0; border-radius: 4px; background: #fff; font: inherit; cursor: pointer; }
+.ed-tt-kind[aria-pressed="true"] { background: #dde8fb; border-color: #a9c1ee; color: #0d3c91; }
+.ed-tt-number { width: 4.5em; padding: 2px 4px; border: 1px solid #d0d0d0; border-radius: 4px; font: inherit; }
+.ed-tt-item:focus-visible, .ed-tt-kind:focus-visible, .ed-tt-number:focus-visible { outline: 2px solid #2f6feb; outline-offset: -2px; }
+/* The table menu's design (TableTools.Styling): a tile per table style, a small table drawn in it, and Word's options as ticks. */
+.ed-tt-styles { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 4px 4px; }
+.ed-tt-style { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 48px; padding: 4px; border: 1px solid #d0d0d0; border-radius: 4px; background: #fff; font: 11px/13px sans-serif; color: inherit; cursor: pointer; }
+.ed-tt-style:hover { background: #eef3fd; }
+.ed-tt-style[aria-pressed="true"] { border-color: #2f6feb; background: #eef3fd; }
+.ed-tt-style:focus-visible { outline: 2px solid #2f6feb; outline-offset: 1px; }
+.ed-tt-swatch { border-collapse: collapse; }
+.ed-tt-swatch td { width: 11px; height: 6px; padding: 0; }
+.ed-tt-options { display: flex; flex-direction: column; margin-top: 2px; padding-top: 2px; border-top: 1px solid #d0d0d0; }
+.ed-tt-check::before { content: ""; display: inline-block; width: 1.3em; }
+.ed-tt-check[aria-checked="true"]::before { content: "\2713"; }
+.ed-tt-corner { font-size: 14px; line-height: 18px; color: #2f6feb; }

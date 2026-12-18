@@ -1,15 +1,17 @@
 <Project Sdk="Mcqdb.NScript.Sdk">
 
   <!--
-    Dev page for the editor: two seats and an authority in one page. Emits
-    js/Editor.Demo.js, loaded by StaticContent/editor-demo.html. No host builds
-    it and no publish ships it.
+    Dev pages for the editor: editor-demo.html (two seats and an authority in one page) and
+    editor-playground.html (one editor, its toolbar and its Markdown), both in wwwroot/ beside the
+    js/Editor.Demo.js this project emits. A host serves the folder for development only (a Debug
+    AgentWorkBench LocalHost does); no publish ships it.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <GenerateJs>True</GenerateJs>
     <RootNamespace>Editor.Demo</RootNamespace>
     <AssemblyName>Editor.Demo</AssemblyName>
+    <JsOutputPath>$(MSBuildThisFileDirectory)wwwroot\js\</JsOutputPath>
   </PropertyGroup>
 
   <ItemGroup>

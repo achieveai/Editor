@@ -42,6 +42,8 @@ namespace Editor.Control.View
             this.document = Window.Instance.Document;
 
             surface.SetAttribute("contenteditable", "true");
+            // The editor's stylesheet (wwwroot/css/editor.css) draws the document under this class.
+            surface.ClassList.Add("ed-doc");
             surface.Style.WhiteSpace = "pre-wrap";
             surface.ClearChildren();
             this.Redraw(new Touched());

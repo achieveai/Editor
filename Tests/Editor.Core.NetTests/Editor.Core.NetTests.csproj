@@ -3,7 +3,7 @@
   <!--
     Editor.Core's own sources, compiled for .NET with the standard compiler, so Core's logic is
     tested without a browser. LangVersion 8.0, Nullable disable and the analyzer switches are
-    inherited from src/Client/Directory.Build.props on purpose: an NScript-only API or newer C#
+    inherited from the editor's Directory.Build.props on purpose: an NScript-only API or newer C#
     in Core breaks this build.
   -->
 

@@ -180,6 +180,7 @@ namespace Editor.Control.View
 
             var preview = document.CreateElement("div");
             preview.SetAttribute("data-test", "island-preview");
+            preview.SetAttribute("class", "ed-preview");
             this.box.AppendChild(preview);
             var close = document.CreateElement("button");
             close.SetAttribute("data-test", "island-close");

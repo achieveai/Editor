@@ -15,7 +15,7 @@
     <IsTestProject>true</IsTestProject>
     <RunSettingsFilePath>$(MSBuildThisFileDirectory)editor.runsettings</RunSettingsFilePath>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
-    <!-- Standard .NET, not Cs2Jsc: clear the NScript properties src/Client/Directory.Build.props sets. -->
+    <!-- Standard .NET, not Cs2Jsc: clear the NScript compiler properties. -->
     <CscToolPath></CscToolPath>
     <CscToolExe></CscToolExe>
     <NScriptExe></NScriptExe>

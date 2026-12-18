@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Editor demo</title>
+    <link rel="icon" href="data:,">
+    <!--
+        Dev page for the editor under src/Client/Editor: two seats and an authority in one page.
+        Build its script with: dotnet build src\Client\Editor\Editor.Demo\Editor.Demo.csproj
+        A Debug LocalHost serves it at /editor-demo.html. No publish ships it.
+    -->
+    <style>
+        body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; color: #1c1c1c; background: #fff; }
+        header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; margin-bottom: 8px; }
+        main { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
+        section { min-width: 0; }
+        /*
+            No control moves when a readout changes: the two seats' toolbars wrap alike and what
+            changes in them keeps its width, a seat's readouts are one label and value per line,
+            and an editor and a dump keep their height, so seat L's row below them stays put.
+        */
+        [data-test^="tools-"] { gap: 8px; white-space: nowrap; }
+        [data-test^="tools-"] strong, [data-test^="link-"] { min-width: 3.5em; }
+        [data-test^="offline-"] { min-width: 7em; }
+        [data-test="readout-page"] { flex-wrap: nowrap; white-space: nowrap; gap: 8px; }
+        section > [data-test^="readout"] { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 12px; white-space: nowrap; overflow: hidden; }
+        [data-test^="editor-"] { border: 1px solid #8a8a8a; border-radius: 4px; padding: 8px; height: 120px; overflow: auto; margin-bottom: 8px; }
+        /* Bold is a look of text runs. A break that carries bold leaves its <p> as it is. */
+        [data-test^="editor-"] span.bold, [data-test^="editor-"] del.bold { font-weight: 700; }
+        [data-test^="editor-"] span.italic, [data-test^="editor-"] del.italic { font-style: italic; }
+        [data-test^="editor-"] span.underline { text-decoration-line: underline; }
+        [data-test^="editor-"] span.strike { text-decoration-line: line-through; }
+        [data-test^="editor-"] span.underline.strike, [data-test^="editor-"] del.underline { text-decoration-line: underline line-through; }
+        [data-test^="editor-"] span.sup, [data-test^="editor-"] del.sup { vertical-align: super; font-size: .75em; }
+        [data-test^="editor-"] span.sub, [data-test^="editor-"] del.sub { vertical-align: sub; font-size: .75em; }
+        [data-test^="editor-"] span.highlight, [data-test^="editor-"] del.highlight { background: #ffe866; color: #1b1b1b; }
+        [data-test^="editor-"] span.code, [data-test^="editor-"] del.code { font-family: ui-monospace, Consolas, monospace; font-size: .9em; background: rgba(127, 127, 127, .16); border-radius: 3px; }
+        /* Paragraph shapes are on a paragraph's break, and the view draws them on its <p> only. */
+        [data-test^="editor-"] p.heading { font-size: 1.3em; font-weight: 700; }
+        /* Same specificity as p.heading: keep this rule after it. */
+        [data-test^="editor-"] p[data-heading="2"] { font-size: 1.15em; }
+        [data-test^="editor-"] p[data-heading="4"], [data-test^="editor-"] p[data-heading="5"], [data-test^="editor-"] p[data-heading="6"] { font-size: 1em; color: #1f4e8c; }
+        [data-test^="editor-"] p[data-heading="6"] { font-style: italic; }
+        [data-test^="editor-"] p[data-heading="title"] { font-size: 1.7em; font-weight: 400; }
+        [data-test^="editor-"] p[data-heading="subtitle"] { font-size: 1.15em; font-weight: 400; color: #666; letter-spacing: .5px; }
+        [data-test^="editor-"] p.quote { border-left: 3px solid #b0b0b0; padding-left: 8px; color: #444; }
+        [data-test^="editor-"] p.list { padding-left: 2em; }
+        [data-test^="editor-"] p.list::before { display: inline-block; min-width: 2em; margin-left: -2em; }
+        /* A counter per level, n1 to n9: a paragraph that is no list item starts them all again, an item the deeper ones, a bullet its own level too. */
+        [data-test^="editor-"] p:not([data-list]) { counter-reset: n1 n2 n3 n4 n5 n6 n7 n8 n9; }
+        [data-test^="editor-"] p[data-list] { --ed-n: n1; counter-increment: n1; counter-reset: n2 n3 n4 n5 n6 n7 n8 n9; }
+        [data-test^="editor-"] p[data-list][data-level="2"] { --ed-n: n2; counter-increment: n2; counter-reset: n3 n4 n5 n6 n7 n8 n9; }
+        [data-test^="editor-"] p[data-list][data-level="3"] { --ed-n: n3; counter-increment: n3; counter-reset: n4 n5 n6 n7 n8 n9; }
+        [data-test^="editor-"] p[data-list][data-level="4"] { --ed-n: n4; counter-increment: n4; counter-reset: n5 n6 n7 n8 n9; }
+        [data-test^="editor-"] p[data-list][data-level="5"] { --ed-n: n5; counter-increment: n5; counter-reset: n6 n7 n8 n9; }
+        [data-test^="editor-"] p[data-list][data-level="6"] { --ed-n: n6; counter-increment: n6; counter-reset: n7 n8 n9; }
+        [data-test^="editor-"] p[data-list][data-level="7"] { --ed-n: n7; counter-increment: n7; counter-reset: n8 n9; }
+        [data-test^="editor-"] p[data-list][data-level="8"] { --ed-n: n8; counter-increment: n8; counter-reset: n9; }
+        [data-test^="editor-"] p[data-list][data-level="9"] { --ed-n: n9; counter-increment: n9; counter-reset: none; }
+        /* A list right after another (data-restart: 1. under I., or under bullets) counts from 1 again. */
+        [data-test^="editor-"] p[data-list][data-restart] { counter-reset: n1 n2 n3 n4 n5 n6 n7 n8 n9; }
+        [data-test^="editor-"] p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"]) { counter-increment: none; counter-reset: n1 n2 n3 n4 n5 n6 n7 n8 n9; }
+        [data-test^="editor-"] p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="2"] { counter-increment: none; counter-reset: n2 n3 n4 n5 n6 n7 n8 n9; }
+        [data-test^="editor-"] p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="3"] { counter-increment: none; counter-reset: n3 n4 n5 n6 n7 n8 n9; }
+        [data-test^="editor-"] p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="4"] { counter-increment: none; counter-reset: n4 n5 n6 n7 n8 n9; }
+        [data-test^="editor-"] p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="5"] { counter-increment: none; counter-reset: n5 n6 n7 n8 n9; }
+        [data-test^="editor-"] p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="6"] { counter-increment: none; counter-reset: n6 n7 n8 n9; }
+        [data-test^="editor-"] p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="7"] { counter-increment: none; counter-reset: n7 n8 n9; }
+        [data-test^="editor-"] p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="8"] { counter-increment: none; counter-reset: n8 n9; }
+        [data-test^="editor-"] p:is([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])[data-level="9"] { counter-increment: none; counter-reset: n9; }
+        /* A numbered item: its counter (1 a A i I) and suffix (. ) or none) from its list value, such as "a)". */
+        [data-test^="editor-"] p[data-list]:not([data-list="bullet"], [data-list="circle"], [data-list="square"], [data-list="diamond"], [data-list="arrow"], [data-list="check"])::before { content: counter(var(--ed-n), var(--ed-t, decimal)) var(--ed-s, "."); }
+        [data-test^="editor-"] p[data-list^="a"] { --ed-t: lower-alpha; }
+        [data-test^="editor-"] p[data-list^="A"] { --ed-t: upper-alpha; }
+        [data-test^="editor-"] p[data-list^="i"] { --ed-t: lower-roman; }
+        [data-test^="editor-"] p[data-list^="I"] { --ed-t: upper-roman; }
+        [data-test^="editor-"] p[data-list$=")"] { --ed-s: ")"; }
+        [data-test^="editor-"] p[data-list="1"], [data-test^="editor-"] p[data-list="a"], [data-test^="editor-"] p[data-list="A"], [data-test^="editor-"] p[data-list="i"], [data-test^="editor-"] p[data-list="I"] { --ed-s: ""; }
+        [data-test^="editor-"] p[data-list="bullet"]::before { content: "\2022"; }
+        /* A chosen bullet style draws its glyph at every level. */
+        [data-test^="editor-"] p[data-list="circle"]::before { content: "\25CB"; }
+        [data-test^="editor-"] p[data-list="square"]::before { content: "\25A0"; }
+        [data-test^="editor-"] p[data-list="diamond"]::before { content: "\25C6"; }
+        [data-test^="editor-"] p[data-list="arrow"]::before { content: "\27A2"; }
+        [data-test^="editor-"] p[data-list="check"]::before { content: "\2713"; }
+        /* Legal numbering (1. 1.1. 1.1.1.): every level's counter down to the item's own, after the numbered rule above. */
+        [data-test^="editor-"] p[data-list="legal"]::before { min-width: 1.6em; padding-right: .4em; }
+        [data-test^="editor-"] p[data-list="legal"]:not([data-level])::before { content: counter(n1) "."; }
+        [data-test^="editor-"] p[data-list="legal"][data-level="2"]::before { content: counter(n1) "." counter(n2) "."; }
+        [data-test^="editor-"] p[data-list="legal"][data-level="3"]::before { content: counter(n1) "." counter(n2) "." counter(n3) "."; }
+        [data-test^="editor-"] p[data-list="legal"][data-level="4"]::before { content: counter(n1) "." counter(n2) "." counter(n3) "." counter(n4) "."; }
+        [data-test^="editor-"] p[data-list="legal"][data-level="5"]::before { content: counter(n1) "." counter(n2) "." counter(n3) "." counter(n4) "." counter(n5) "."; }
+        [data-test^="editor-"] p[data-list="legal"][data-level="6"]::before { content: counter(n1) "." counter(n2) "." counter(n3) "." counter(n4) "." counter(n5) "." counter(n6) "."; }
+        [data-test^="editor-"] p[data-list="legal"][data-level="7"]::before { content: counter(n1) "." counter(n2) "." counter(n3) "." counter(n4) "." counter(n5) "." counter(n6) "." counter(n7) "."; }
+        [data-test^="editor-"] p[data-list="legal"][data-level="8"]::before { content: counter(n1) "." counter(n2) "." counter(n3) "." counter(n4) "." counter(n5) "." counter(n6) "." counter(n7) "." counter(n8) "."; }
+        [data-test^="editor-"] p[data-list="legal"][data-level="9"]::before { content: counter(n1) "." counter(n2) "." counter(n3) "." counter(n4) "." counter(n5) "." counter(n6) "." counter(n7) "." counter(n8) "." counter(n9) "."; }
+        [data-test^="editor-"] p[data-list="bullet"][data-level="2"]::before, [data-test^="editor-"] p[data-list="bullet"][data-level="5"]::before, [data-test^="editor-"] p[data-list="bullet"][data-level="8"]::before { content: "\25E6"; }
+        [data-test^="editor-"] p[data-list="bullet"][data-level="3"]::before, [data-test^="editor-"] p[data-list="bullet"][data-level="6"]::before, [data-test^="editor-"] p[data-list="bullet"][data-level="9"]::before { content: "\25AA"; }
+        [data-test^="editor-"] p[data-level="2"] { margin-left: 2em; }
+        [data-test^="editor-"] p[data-level="3"] { margin-left: 4em; }
+        [data-test^="editor-"] p[data-level="4"] { margin-left: 6em; }
+        [data-test^="editor-"] p[data-level="5"] { margin-left: 8em; }
+        [data-test^="editor-"] p[data-level="6"] { margin-left: 10em; }
+        [data-test^="editor-"] p[data-level="7"] { margin-left: 12em; }
+        [data-test^="editor-"] p[data-level="8"] { margin-left: 14em; }
+        [data-test^="editor-"] p[data-level="9"] { margin-left: 16em; }
+        /* Left is the default. */
+        [data-test^="editor-"] p[data-align="center"] { text-align: center; }
+        [data-test^="editor-"] p[data-align="right"] { text-align: right; }
+        [data-test^="editor-"] [data-color="red"] { color: #c62828; }
+        [data-test^="editor-"] [data-color="blue"] { color: #1565c0; }
+        /* A link is a span, not an <a>: a click in the editor would navigate. */
+        [data-test^="editor-"] [data-link] { color: #1565c0; text-decoration: underline; }
+        [data-test^="link-url-"] { width: 12em; }
+        /* A struck piece: a delete that met new content. Accept hides it, Keep makes it live. */
+        [data-test^="editor-"] del { text-decoration: line-through; background: #fde3b4; }
+        /* An island: an object the browser does not edit. Its text is the flow it owns, from data-text,
+           unless a renderer draws it into the island's shadow root (data-drawn). */
+        [data-test="object"] { display: inline-block; margin: 0 2px; padding: 0 4px; border: 1px solid #8a6d3b; border-radius: 3px; background: #fff8e1; cursor: pointer; }
+        [data-test="object"]:not([data-drawn])::after { content: attr(data-text); }
+        /* An empty source draws nothing: the island keeps a box that can be picked. :where keeps the picked outline on top. */
+        [data-test="object"]:where([data-text=""]:not([data-type="image"], [data-type="rule"])) { min-width: 1em; min-height: 1em; outline: 1px dotted #8a6d3b; }
+        /* A horizontal line: a block band (easy to click) with a 1 px line through its middle. */
+        [data-test="object"][data-type="rule"] { display: block; height: 1px; margin: 6px 0; padding: 6px 0; border: 0; border-radius: 0; background: linear-gradient(#9a9a9a, #9a9a9a) center / 100% 1px no-repeat; }
+        /* The island popover: placed under its island, inside the editor's box, by the editor. The source
+           box is sized to its text. */
+        [data-test="island-editor"] { z-index: 10; display: flex; flex-direction: column; gap: 4px; padding: 6px; background: #fff; border: 1px solid #888; border-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,.2); box-sizing: border-box; overflow: auto; }
+        [data-test="island-source"] { field-sizing: content; width: 18em; max-width: 100%; box-sizing: border-box; resize: none; font: inherit; }
+        [data-test="island-preview"] { min-height: 1.4em; padding: 2px 4px; background: #fff8e1; overflow-wrap: anywhere; }
+        /* An equation's popover: Equation (Word's linear form) | LaTeX, and a note line. */
+        .ed-math-modes { display: flex; flex-wrap: wrap; gap: 2px; }
+        .ed-math-modes button { padding: 1px 8px; border: 1px solid #ccc; border-radius: 4px; background: #fff; font: inherit; font-size: 12px; cursor: pointer; }
+        .ed-math-modes button[aria-pressed="true"] { background: #dde8fb; border-color: #a9c1ee; color: #0d3c91; }
+        .ed-math-note { color: #8a4b00; font-size: 12px; }
+        .ed-math-note:empty { display: none; }
+        /* The popover's Symbols / Templates panel: a heading and a grid of buttons per group. */
+        .ed-gallery { width: 26em; max-width: 100%; max-height: 15em; overflow: auto; padding: 2px 4px 4px; border: 1px solid #ddd; border-radius: 4px; box-sizing: border-box; }
+        .ed-gallery-head { margin: 4px 2px 2px; color: #666; font-size: 11px; }
+        .ed-gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(7em, 1fr)); gap: 2px; }
+        .ed-gallery-symbols { grid-template-columns: repeat(auto-fill, 2em); }
+        .ed-gallery-symbols .ed-gallery-item { font-size: 16px; }
+        .ed-gallery-rows { grid-template-columns: 1fr; }
+        .ed-gallery-rows .ed-gallery-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; }
+        .ed-gallery-name { color: #666; font-size: 11px; }
+        .ed-gallery-item { min-height: 2em; padding: 2px 4px; border: 1px solid transparent; border-radius: 3px; background: none; color: inherit; font: inherit; font-size: 14px; cursor: pointer; overflow: hidden; }
+        .ed-gallery-item:hover, .ed-gallery-item:focus-visible { border-color: #a9c1ee; background: #eef3fd; }
+        .ed-math-modes button.ed-gallery-open[aria-expanded="true"] { background: #dde8fb; border-color: #a9c1ee; color: #0d3c91; }
+        del > [data-test="object"] { text-decoration: line-through; }
+        /* A raw block of a file (rule Y): locked, its Markdown shown as written. No popover opens on it. */
+        [data-test="object"][data-locked] { display: block; white-space: pre-wrap; font: 12px/1.4 ui-monospace, Consolas, monospace; cursor: default; }
+        /* A table: its grid is drawn in the island; a click on a cell opens the cell editor. */
+        [data-test="table"] { border-collapse: collapse; }
+        [data-test="cell"] { border: 1px solid #8a6d3b; min-width: 3em; height: 1.4em; padding: 0 4px; background: #fff; }
+        /* A cell of a struck row or column: Accept and Keep in the cell editor's table toolbar. */
+        [data-test="cell"][data-struck] { text-decoration: line-through; background: #fde3b4 !important; }
+        .ed-cell > p { margin: 0; }
+        [data-test="island-editor"] [data-test^="table-"] { font-size: 12px; }
+        /* A picked note: the selection holds it. The browser paints no selection over an island. */
+        [data-test="object"][data-picked] { outline: 2px solid #2f6feb; outline-offset: 1px; }
+        /* An equation reads as text, as in Word: its frame shows only on hover (and its outline when picked). */
+        [data-test="object"][data-type="math"] { border-color: transparent; background: transparent; }
+        [data-test="object"][data-type="math"]:hover { border-color: #8a6d3b; background: #fff8e1; }
+        /* A Display equation (alone in its paragraph) is centred on its line; a new, empty one is a dashed box to type in. */
+        p:has(> [data-test="object"][data-display]) { text-align: center; }
+        [data-test="object"][data-type="math"][data-text=""] { border: 1px dashed #8a6d3b; min-width: 1.5em; min-height: 1.1em; vertical-align: middle; }
+        .ed-math-display { margin-left: 8px; }
+        [data-test^="editor-"]:focus { outline: 2px solid #2f6feb; }
+        [data-test^="editor-"] p { margin: 0 0 4px; }
+        pre, ol { font: 12px/1.4 ui-monospace, Consolas, monospace; background: #f4f4f4; padding: 8px; margin: 8px 0 0; overflow: auto; }
+        pre { height: 320px; }
+        ol { list-style-position: inside; }
+        /* Seat L, the LLM's console: a full-width row. Block numbers sit in the margin, outside the text. */
+        [data-test="seat-L"] { grid-column: 1 / -1; }
+        [data-test="read-box-L"] { white-space: pre-wrap; list-style-position: outside; padding-left: 3em; min-height: 1.4em; }
+        /* An HTML list or quote line is no block: no number, and the numbers of the blocks skip it. */
+        [data-test="read-wrap"] { display: block; color: #6a6a6a; }
+        /*
+            The Edit rows sit above the read box, so they stay put while the box grows: one line
+            per pair, the button on the first, and the result under them, one line high.
+        */
+        [data-test="edit-form-L"] { display: grid; grid-template-columns: minmax(8em, 28em) minmax(8em, 28em) max-content; justify-content: start; align-items: center; }
+        [data-test="edit-form-L"] textarea { font: 12px/1.4 ui-monospace, Consolas, monospace; width: 100%; box-sizing: border-box; height: 4.4em; resize: vertical; }
+        [data-test="edit-result-L"] { grid-column: 1 / -1; grid-row: 3; justify-self: start; max-width: 100%; min-height: 1.4em; padding: 0 6px; box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        [data-test="agree-badge"], [data-test^="patch-badge-"] { padding: 0 6px; border: 1px solid #8a8a8a; border-radius: 4px; }
+        [data-test^="patch-badge-"] { overflow-wrap: anywhere; }
+        [data-state="ok"] { background: #e3f4e3; }
+        [data-state="diff"] { background: #fbdcdc; }
+        /* Table tools (TableTools): bars, + buttons and resize handles float beside the table; the menu opens from them. */
+        [data-test="object"][data-type="table"] { margin: 30px 0 4px; }
+        .ed-tt { position: fixed; left: 0; top: 0; width: 0; height: 0; z-index: 30; }
+        .ed-tt > * { position: fixed; box-sizing: border-box; margin: 0; padding: 0; }
+        .ed-tt-bar { border: 0; border-radius: 3px; background: rgba(47, 111, 235, .12); cursor: pointer; }
+        .ed-tt-bar:hover { background: rgba(47, 111, 235, .35); }
+        .ed-tt-bar[data-struck] { background: rgba(214, 120, 0, .35); }
+        .ed-tt-add { border: 1px solid #a9c1ee; border-radius: 50%; background: #fff; color: #2f6feb; font: 700 12px/14px sans-serif; text-align: center; cursor: pointer; opacity: .6; }
+        .ed-tt-add:hover { opacity: 1; background: #2f6feb; color: #fff; transform: scale(1.2); }
+        .ed-tt-corner, .ed-tt-cell { border: 1px solid #c8c8c8; border-radius: 4px; background: #fff; font: 11px/14px sans-serif; text-align: center; cursor: pointer; }
+        .ed-tt-cell { opacity: .7; }
+        .ed-tt-cell:hover, .ed-tt-corner:hover { opacity: 1; background: #eef3fd; }
+        .ed-tt-col-resize { cursor: col-resize; touch-action: none; }
+        .ed-tt-row-resize { cursor: row-resize; touch-action: none; }
+        .ed-tt-resize:hover { background: rgba(47, 111, 235, .45); }
+        .ed-tt-bar:focus, .ed-tt-add:focus, .ed-tt-corner:focus, .ed-tt-cell:focus { outline: 2px solid #2f6feb; outline-offset: 2px; opacity: 1; }
+        .ed-tt-bar:focus { background: rgba(47, 111, 235, .35); }
+        .ed-tt-guide { background: #2f6feb; pointer-events: none; }
+        .ed-tt-menu { position: fixed; z-index: 31; display: flex; flex-direction: column; min-width: 14em; max-height: calc(100vh - 8px); box-sizing: border-box; overflow-y: auto; padding: 4px; background: #fff; border: 1px solid #c8c8c8; border-radius: 6px; box-shadow: 0 4px 12px rgba(0, 0, 0, .18); font-size: 13px; }
+        .ed-tt-menu[hidden] { display: none; }
+        .ed-tt-item { padding: 5px 8px; border: 0; border-radius: 4px; background: transparent; text-align: left; font: inherit; cursor: pointer; }
+        .ed-tt-item:hover, .ed-tt-item:focus-visible { background: #eef3fd; outline: none; }
+        .ed-tt-size { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; padding: 6px 4px 2px; border-top: 1px solid #eee; }
+        .ed-tt-size-label { flex: 0 0 100%; color: #666; font-size: 12px; }
+        .ed-tt-kind { padding: 2px 8px; border: 1px solid #d0d0d0; border-radius: 4px; background: #fff; font: inherit; cursor: pointer; }
+        .ed-tt-kind[aria-pressed="true"] { background: #dde8fb; border-color: #a9c1ee; color: #0d3c91; }
+        .ed-tt-number { width: 4.5em; padding: 2px 4px; border: 1px solid #d0d0d0; border-radius: 4px; font: inherit; }
+        .ed-tt-item:focus-visible, .ed-tt-kind:focus-visible, .ed-tt-number:focus-visible { outline: 2px solid #2f6feb; outline-offset: -2px; }
+        /* The table menu's design (TableTools.Styling): a tile per table style, a small table drawn in it, and Word's options as ticks. */
+        .ed-tt-styles { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 4px 4px; }
+        .ed-tt-style { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 48px; padding: 4px; border: 1px solid #d0d0d0; border-radius: 4px; background: #fff; font: 11px/13px sans-serif; color: inherit; cursor: pointer; }
+        .ed-tt-style:hover { background: #eef3fd; }
+        .ed-tt-style[aria-pressed="true"] { border-color: #2f6feb; background: #eef3fd; }
+        .ed-tt-style:focus-visible { outline: 2px solid #2f6feb; outline-offset: 1px; }
+        .ed-tt-swatch { border-collapse: collapse; }
+        .ed-tt-swatch td { width: 11px; height: 6px; padding: 0; }
+        .ed-tt-options { display: flex; flex-direction: column; margin-top: 2px; padding-top: 2px; border-top: 1px solid #d0d0d0; }
+        .ed-tt-check::before { content: ""; display: inline-block; width: 1.3em; }
+        .ed-tt-check[aria-checked="true"]::before { content: "\2713"; }
+        .ed-tt-corner { font-size: 14px; line-height: 18px; color: #2f6feb; }
+    </style>
+</head>
+<body>
+    <!-- Shown until js/Editor.Demo.js runs; Program.Main takes it out. -->
+    <p data-test="bundle-missing">The demo's script (js/Editor.Demo.js) has not run. A LocalHost build does not make it: build it with <code>dotnet build src\Client\Editor\Editor.Demo\Editor.Demo.csproj</code>, then reload.</p>
+    <div id="demo"></div>
+    <!-- The equation's renderer: KaTeX through the chat's Markdown reader, cleaned by DOMPurify. -->
+    <script src="js/purify.min.js"></script>
+    <script src="js/awb-richtext.js"></script>
+    <script src="js/Editor.Demo.js"></script>
+    <!-- The SMILES renderer's library. It loads after the editor, which draws each SMILES again once it is ready. -->
+    <script type="module">
+        import * as m from './js/smiles-drawer-2.4.1.mjs';
+        window.awbSmiles = m.default ?? m;
+        window.dispatchEvent(new Event('awb-smiles-ready'));
+    </script>
+</body>
+</html>

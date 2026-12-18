@@ -3,15 +3,17 @@
   <!--
     Editor.Core's own sources as a .NET library, for the silo's EditorDocGrain and the NetTests.
     The same files the browser bundle compiles, so both sides run one rebase and one codec.
-    LangVersion 8.0, Nullable disable and the analyzer switches come from
-    src/Client/Directory.Build.props on purpose: an NScript-only API or newer C# breaks this build.
+    LangVersion 8.0, Nullable disable and the analyzer switches come from the editor's
+    Directory.Build.props on purpose: an NScript-only API or newer C# breaks this build.
   -->
 
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
     <RootNamespace>Editor.Core</RootNamespace>
     <AssemblyName>Editor.Core.Net</AssemblyName>
-    <IsPackable>false</IsPackable>
+    <IsPackable>true</IsPackable>
+    <PackageId>AchieveAi.Editor.Core.Net</PackageId>
+    <Description>The co-edited WYSIWYG editor's core for .NET: the same sources as AchieveAi.Editor.Core, for a server that holds the document.</Description>
   </PropertyGroup>
 
   <ItemGroup>

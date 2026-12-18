@@ -1,0 +1,10 @@
+# Build output.
+[Bb]in/
+[Oo]bj/
+TestResults/
+*.nupkg
+*.snupkg
+# Editor.Demo's bundle: built by Editor.Demo.csproj, never committed.
+Editor.Demo/wwwroot/js/
+# awb-math's build tools (awb-math/README.md); the built Editor.Control/wwwroot/js/awb-math.js is committed.
+node_modules/

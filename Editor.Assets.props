@@ -1,0 +1,20 @@
+<Project>
+
+  <!--
+    Where the editor's web files are, for a host that serves them. A host imports this file and copies each folder into
+    its web root, keeping the paths below it:
+
+      EditorStaticAssetsDir  Ship with the editor: css/editor.css, js/awb-math.js (loaded from the folder that serves
+                             the page's awb-richtext.js, the first time an equation opens) and its licence.
+      EditorDemoAssetsDir    Development only: editor-demo.html, editor-playground.html and the js/Editor.Demo.* that
+                             Editor.Demo.csproj builds. Never publish it.
+
+    Glob the folders inside a target, not at evaluation: Editor.Demo's bundle is written during the build. The page
+    itself must also load what the editor does not ship (README.md, "Host page").
+  -->
+  <PropertyGroup>
+    <EditorStaticAssetsDir>$(MSBuildThisFileDirectory)Editor.Control\wwwroot\</EditorStaticAssetsDir>
+    <EditorDemoAssetsDir>$(MSBuildThisFileDirectory)Editor.Demo\wwwroot\</EditorDemoAssetsDir>
+  </PropertyGroup>
+
+</Project>

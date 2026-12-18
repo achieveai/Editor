@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Editor playground</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="css/editor.css">
+    <!--
+        Dev page for the editor under src/Client/Editor: one editor with its toolbar, and its Markdown.
+        Build its script with: dotnet build src\Client\Editor\Editor.Demo\Editor.Demo.csproj
+        A Debug LocalHost serves it at /editor-playground.html. No publish ships it.
+    -->
+    <style>
+        body { font: 15px/1.5 system-ui, sans-serif; margin: 0; color: #1c1c1c; background: #f3f3f1; }
+        #playground > header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 10px 20px; background: #fff; border-bottom: 1px solid #ddd; }
+        #playground > header strong { font-size: 16px; }
+        #playground > header a { color: #1565c0; }
+        [data-test="build-id"] { margin-left: auto; color: #777; font-size: 12px; }
+        main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; padding: 20px; align-items: start; }
+        @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); } }
+        [data-test="play-page"] { background: #fff; border: 1px solid #ddd; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+        [data-test="play-toolbar"] { position: sticky; top: 0; z-index: 5; border-radius: 8px 8px 0 0; }
+        [data-test="play-note"] { min-height: 1.5em; margin: 0; padding: 4px 16px 8px; color: #8a4b00; font-size: 13px; }
+        [data-test="play-side"] > header { display: flex; gap: 12px; align-items: center; margin-bottom: 8px; }
+        [data-test="play-markdown"] { width: 100%; box-sizing: border-box; min-height: 520px; resize: vertical; padding: 12px; border: 1px solid #ccc; border-radius: 8px; font: 13px/1.5 ui-monospace, Consolas, monospace; background: #fbfbfa; }
+        [data-test="play-losses"] { color: #8a4b00; font-size: 13px; }
+
+        [data-test="editor-play"] { min-height: 460px; padding: 20px 28px; outline: none; }
+    </style>
+</head>
+<body>
+    <!-- Shown until js/Editor.Demo.js runs; Program.Main takes it out. -->
+    <p data-test="bundle-missing">The playground's script (js/Editor.Demo.js) has not run. A LocalHost build does not make it: build it with <code>dotnet build src\Client\Editor\Editor.Demo\Editor.Demo.csproj</code>, then reload.</p>
+    <div id="playground"></div>
+    <!-- The equation's renderer: KaTeX through the chat's Markdown reader, cleaned by DOMPurify. -->
+    <script src="js/purify.min.js"></script>
+    <script src="js/awb-richtext.js"></script>
+    <script src="js/Editor.Demo.js"></script>
+    <script type="module">
+        import * as m from './js/smiles-drawer-2.4.1.mjs';
+        window.awbSmiles = m.default ?? m;
+        window.dispatchEvent(new Event('awb-smiles-ready'));
+    </script>
+</body>
+</html>

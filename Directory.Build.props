@@ -1,0 +1,68 @@
+<Project>
+
+  <!--
+    The editor's own build root. It imports nothing above this folder, so src/Client/Editor builds, tests and packs on
+    its own (scripts/editor/check-standalone.ps1 proves it from a copy outside the repo). AgentWorkBench references
+    these projects as they are; the settings here are the ones AWB's root and src/Client props gave them before.
+
+    Every NScript project here (netstandard2.1, NScript's own mscorlib) gets C# 8, no nullable or implicit usings, and no
+    SDK analyzers: Cs2Jsc's bundled csc cannot load them. The .NET projects (Editor.Core.Net and the test runners) set
+    their own TargetFramework and remove the NScript framework packages; they keep C# 8 on purpose, so an NScript-only
+    API or newer C# in Core breaks their build.
+  -->
+
+  <PropertyGroup Label="Language">
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>8.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors Condition="'$(TreatWarningsAsErrors)' == ''">true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+    <!-- NScript's C# subset trips a few standard warnings; mute the known set. -->
+    <NoWarn>$(NoWarn);0067;0824;0169;0649;0626;0414;0660;0661;3001;3002</NoWarn>
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
+    <EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>
+    <RunAnalyzers>false</RunAnalyzers>
+    <RunAnalyzersDuringBuild>false</RunAnalyzersDuringBuild>
+    <!-- NScript's ScriptGenerate target hard-codes the legacy obj layout. -->
+    <UseArtifactsOutput>false</UseArtifactsOutput>
+  </PropertyGroup>
+
+  <PropertyGroup Label="NScript">
+    <!--
+      Sdk + framework + SunlightUnit + SunlightTestAdapter + Cs2Jsc: one version, the one in this folder's global.json and
+      .config/dotnet-tools.json too. A library's DLL carries its syntax tree in a format only the same NScript version
+      reads, so a host must build with exactly this version: the framework references are exact ([x]), so a package's
+      host on another version fails at restore. In AgentWorkBench, scripts/editor/check-standalone.ps1 fails when any
+      pin differs from AWB's.
+    -->
+    <NScriptPackagesVersion>1.1.25</NScriptPackagesVersion>
+  </PropertyGroup>
+
+  <ItemGroup Label="NScriptFrameworkPackages">
+    <PackageReference Include="Mcqdb.NScript.MsCorlib" Version="[$(NScriptPackagesVersion)]" />
+    <PackageReference Include="Mcqdb.NScript.System.Core" Version="[$(NScriptPackagesVersion)]" />
+    <PackageReference Include="Mcqdb.NScript.Microsoft.CSharp" Version="[$(NScriptPackagesVersion)]" />
+    <PackageReference Include="Mcqdb.NScript.Sunlight.Framework" Version="[$(NScriptPackagesVersion)]" />
+    <PackageReference Include="Mcqdb.NScript.Sunlight.Framework.UI" Version="[$(NScriptPackagesVersion)]" />
+    <PackageReference Include="Mcqdb.NScript.System.Web" Version="[$(NScriptPackagesVersion)]" />
+    <PackageReference Include="Mcqdb.NScript.System.Web.Html" Version="[$(NScriptPackagesVersion)]" />
+  </ItemGroup>
+
+  <PropertyGroup Label="Package">
+    <!-- One version for every editor package: the browser (Control, Core) and the server (Core.Net) must run one Core. -->
+    <EditorVersion>0.1.0</EditorVersion>
+    <EditorPreReleaseLabel>alpha</EditorPreReleaseLabel>
+    <Version Condition="'$(EditorPreReleaseLabel)' == ''">$(EditorVersion)</Version>
+    <Version Condition="'$(EditorPreReleaseLabel)' != ''">$(EditorVersion)-$(EditorPreReleaseLabel)</Version>
+    <IsPackable>false</IsPackable>
+    <Authors>achieveai</Authors>
+    <Company>achieveai</Company>
+    <Copyright>Copyright © $([System.DateTime]::UtcNow.Year)</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>editor;wysiwyg;markdown;nscript</PackageTags>
+  </PropertyGroup>
+
+</Project>
