@@ -15,8 +15,10 @@ import nothing from above it.
 | `Editor.Control` | The editor in the page: view, input, toolbar, table tools; `wwwroot/` web files. NScript. | `AchieveAi.Editor.Control` |
 | `Editor.Core.Net` | `Editor.Core`'s own sources built for .NET, for a server that holds the document. | `AchieveAi.Editor.Core.Net` |
 | `Editor.Demo` | Dev pages: `/editor-demo.html` (two seats and an authority) and `/editor-playground.html`. | none |
+| `Editor.Demo.Host` | A small web host that serves those pages (loopback only): `dotnet run --project Editor.Demo.Host` (port 5080, `--port`). | none |
 | `Tests/Editor.Core.NetTests` | Core on .NET: scripted facts, goldens, fuzz laws (`EDITOR_FUZZ_SEEDS=3000` for a long run). | none |
 | `Tests/Editor.UnitTests(.Runner)` | Browser tests in headless Chromium (SunlightTestAdapter). | none |
+| `Tests/Editor.E2ETests` | Real-key tests (Playwright) against the demo host, in process: caret, Tab, menus, tables. | none |
 
 All three packages carry one version (`EditorVersion` in `Directory.Build.props`): the browser and the server must run
 the same Core.
@@ -33,7 +35,7 @@ dotnet pack Editor.sln -c Release -o out
 
 The browser tests install Playwright's Chromium on their first run.
 
-`pwsh scripts/ci.ps1` runs all of the above the way CI does and checks what it made (the NScript pins agree, each test
+`pwsh scripts/ci.ps1` (it also gates `Model/` and `Ops/` naming no property key: `scripts/line-counts.ps1`) runs all of the above the way CI does and checks what it made (the NScript pins agree, each test
 run executed tests and skipped none, the packages hold their files and depend on the exact pinned NScript packages).
 CI runs it on every push (`.github/workflows/ci.yml`, our own Windows runners) and keeps the packages for 7 days; nothing
 is published.

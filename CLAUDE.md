@@ -21,7 +21,10 @@ The user's global `CLAUDE.md` still applies.
   `src/Server/EditorStaticContent.targets` does).
 - **Bundles.** Core and Control are shared client code: AWB compiles them into its own bundles and its silo links Core
   as `Editor.Core.Net`, so a Core or Control edit that does not compile breaks AWB's LocalHost build.
-  `Editor.Demo` alone compiles into `Editor.Demo/wwwroot/js/Editor.Demo.js` (git-ignored).
+  `Editor.Demo` alone compiles into `Editor.Demo/wwwroot/js/Editor.Demo.js` (git-ignored). `Editor.Demo.Host` serves the
+  demo pages (`dotnet run --project Editor.Demo.Host`; needs that bundle built first); `Tests/Editor.E2ETests` boots it in
+  process and drives it with Playwright (real keys; `PLAYWRIGHT_SKIP_BROWSER_GC=1` keeps other tools' browsers). Third-party
+  scripts the pages load are in `Editor.Demo.Host/wwwroot/js` (`THIRD-PARTY.md`).
 - **Git.** No AI or Claude attribution in commits or PRs. `.gitattributes` pins LF (goldens are byte-exact) and
   `.editorconfig` the style.
 
@@ -189,7 +192,7 @@ The user's global `CLAUDE.md` still applies.
   ‹placeholder› picked, and a space beside text in linear form (`2 a/b`, not `2a/b`); in LaTeX a pick after a command
   word has a space before it (`\sin ‹\theta›`). A symbol put by a key keeps the focus, so the key puts it again. A
   SMILES's Templates: molecules replace the source, groups go in at the caret. Esc closes the panel first. A new template needs both forms to give the
-  same LaTeX: `EditorKeyboardE2ETests` checks every one.
+  same LaTeX: `Tests/Editor.E2ETests` (`EditorKeyboardE2ETests`) checks every one.
   Lined-up lines are Word's equation array: `█(a&=b@&=c)` (`&` marks where lines line up, `@` starts a line) is LaTeX
   `aligned`; past two columns `alignedat{n}` (`2x&+&3y&=7`: x under x, y under y); in a one-sided brace (`{█(…)┤`) a
   system, `\left\{…\right.` (`MathTex.Aligned`). A KaTeX table whose columns go right, left with no gap between them reads back as aligned (alignedat
