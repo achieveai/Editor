@@ -72,8 +72,10 @@ if ($problems.Count -eq 0) {
         if ($ok) { $ok = Invoke-Step 'scripts/line-counts.ps1' { & (Join-Path $root 'scripts/line-counts.ps1') -RequireBundle } }
         foreach ($suite in @(
                 @{ Label = 'Editor.Core.NetTests'; Project = 'Tests/Editor.Core.NetTests/Editor.Core.NetTests.csproj' },
-                @{ Label = 'Editor.UnitTests.Runner'; Project = 'Tests/Editor.UnitTests.Runner/Editor.UnitTests.Runner.csproj' })) {
+                @{ Label = 'Editor.UnitTests.Runner'; Project = 'Tests/Editor.UnitTests.Runner/Editor.UnitTests.Runner.csproj' },
+                @{ Label = 'Editor.E2ETests'; Project = 'Tests/Editor.E2ETests/Editor.E2ETests.csproj'; Setup = 'Tests/Editor.E2ETests/bin/Debug/net9.0/playwright.ps1' })) {
             if (-not $ok) { break }
+            if ($suite.Setup -and -not (Invoke-Step "install Chromium for $($suite.Label)" { $env:PLAYWRIGHT_SKIP_BROWSER_GC = '1'; & pwsh -NoProfile -File (Join-Path $root $suite.Setup) install chromium })) { $ok = $false; break }
             $folder = Join-Path $results $suite.Label
             $project = $suite.Project
             if (Invoke-Step "dotnet test $($suite.Label)" { dotnet test $project --no-build -nologo --logger 'trx;LogFileName=results.trx' --results-directory $folder }) {

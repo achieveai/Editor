@@ -3,8 +3,8 @@
   <!--
     Dev pages for the editor: editor-demo.html (two seats and an authority in one page) and
     editor-playground.html (one editor, its toolbar and its Markdown), both in wwwroot/ beside the
-    js/Editor.Demo.js this project emits. A host serves the folder for development only (a Debug
-    AgentWorkBench LocalHost does); no publish ships it.
+    js/Editor.Demo.js this project emits. Editor.Demo.Host serves the folder for development only;
+    no package ships it.
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>

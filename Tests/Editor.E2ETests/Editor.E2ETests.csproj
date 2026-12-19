@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The editor under Chromium's own keys, on the dev pages the demo host serves: the browser unit tests cannot press a
+    trusted key, so here Chromium moves the caret itself. The host runs in this process on a free loopback port. Needs
+    Chromium: after a build, pwsh bin/Debug/net9.0/playwright.ps1 install chromium (scripts/ci.ps1 does it).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <RootNamespace>Editor.E2ETests</RootNamespace>
+    <AssemblyName>Editor.E2ETests</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <!-- The editor's props pin C# 8 for the NScript projects; these tests are plain .NET. -->
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The NScript framework packages ship their own mscorlib.dll; real .NET sources must not see it. -->
+    <PackageReference Remove="Mcqdb.NScript.MsCorlib;Mcqdb.NScript.System.Core;Mcqdb.NScript.Microsoft.CSharp;Mcqdb.NScript.Sunlight.Framework;Mcqdb.NScript.Sunlight.Framework.UI;Mcqdb.NScript.System.Web;Mcqdb.NScript.System.Web.Html" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="Microsoft.Playwright" Version="1.47.0" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The host runs in this process (Kestrel). -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\..\Editor.Demo.Host\Editor.Demo.Host.csproj" />
+  </ItemGroup>
+
+</Project>

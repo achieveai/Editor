@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    The host of the editor's dev pages (editor-demo.html, editor-playground.html): a small Kestrel static server on
+    loopback. It serves, merged under one root, Editor.Demo/wwwroot (the pages and their js/Editor.Demo.js bundle),
+    Editor.Control/wwwroot (css/editor.css, js/awb-math.js) and its own wwwroot (the third-party libraries the pages
+    load: see THIRD-PARTY.md). Run it with dotnet run on this project. Tests/Editor.E2ETests starts the same
+    host in-process. Nothing here is packed.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Editor.Demo.Host</RootNamespace>
+    <AssemblyName>Editor.Demo.Host</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <!-- The editor's props pin C# 8 for the NScript projects; a .NET host is not bound by it. -->
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The NScript framework packages ship their own mscorlib.dll; real .NET sources must not see it. -->
+    <PackageReference Remove="Mcqdb.NScript.MsCorlib;Mcqdb.NScript.System.Core;Mcqdb.NScript.Microsoft.CSharp;Mcqdb.NScript.Sunlight.Framework;Mcqdb.NScript.Sunlight.Framework.UI;Mcqdb.NScript.System.Web;Mcqdb.NScript.System.Web.Html" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Builds the bundle the pages load (wwwroot/js/Editor.Demo.js) first; nothing of Editor.Demo is linked. -->
+    <ProjectReference Include="..\Editor.Demo\Editor.Demo.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>

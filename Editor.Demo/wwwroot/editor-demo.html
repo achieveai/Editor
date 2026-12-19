@@ -6,9 +6,9 @@
     <title>Editor demo</title>
     <link rel="icon" href="data:,">
     <!--
-        Dev page for the editor under src/Client/Editor: two seats and an authority in one page.
-        Build its script with: dotnet build src\Client\Editor\Editor.Demo\Editor.Demo.csproj
-        A Debug LocalHost serves it at /editor-demo.html. No publish ships it.
+        Dev page for the editor: two seats and an authority in one page.
+        Build its script with: dotnet build Editor.Demo\Editor.Demo.csproj
+        Editor.Demo.Host serves it at /editor-demo.html (dotnet run --project Editor.Demo.Host). No package ships it.
     -->
     <style>
         body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; color: #1c1c1c; background: #fff; }
@@ -230,7 +230,7 @@
 </head>
 <body>
     <!-- Shown until js/Editor.Demo.js runs; Program.Main takes it out. -->
-    <p data-test="bundle-missing">The demo's script (js/Editor.Demo.js) has not run. A LocalHost build does not make it: build it with <code>dotnet build src\Client\Editor\Editor.Demo\Editor.Demo.csproj</code>, then reload.</p>
+    <p data-test="bundle-missing">The demo's script (js/Editor.Demo.js) has not run. Build it with <code>dotnet build Editor.Demo\Editor.Demo.csproj</code>, then reload.</p>
     <div id="demo"></div>
     <!-- The equation's renderer: KaTeX through the chat's Markdown reader, cleaned by DOMPurify. -->
     <script src="js/purify.min.js"></script>
