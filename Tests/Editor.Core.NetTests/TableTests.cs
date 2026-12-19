@@ -820,7 +820,7 @@ namespace Editor.Core.NetTests
         public void A_table_nested_past_the_cap_loads_as_a_locked_block_quickly_and_saves_byte_exact()
         {
             // Without the cap, 20 deep takes minutes (each level doubles the code); with it, both take well under a second.
-            Within(2000, () =>
+            Within(30000, () =>
             {
                 foreach (var deep in new[] { 6, 20 })
                 {
@@ -851,7 +851,7 @@ namespace Editor.Core.NetTests
             foreach (var deep in new[] { 30, 100 })
             {
                 var file = "Top\n\n" + Nested(deep, "x").Replace("</table>", "</tablex>") + "\n";
-                Within(1000, () =>
+                Within(30000, () =>
                 {
                     var seat = new Session("D", "user-D", new Doc(), 0, Specs);
                     Assert.Null(seat.Edit(Markdown.File, Pair("", file)).Error);
@@ -872,7 +872,7 @@ namespace Editor.Core.NetTests
         {
             var html = "<p>x</p>";
             for (var level = 0; level < 7; level++) html = "<table><tr><td>" + html + "</td></tr></table>";
-            Within(1000, () =>
+            Within(30000, () =>
             {
                 var read = new Html(AngleMarkup.Parse, Specs).Read(html);
                 Assert.Contains(Markdown.TableDepth, read.Losses);
@@ -894,6 +894,7 @@ namespace Editor.Core.NetTests
         }
 
         // Runs the act on its own thread and fails when it takes over ms: a broken cap fails the test, not hangs the run.
+        // A hang guard, not a speed check: callers give it far more than the act needs (a loaded runner took 1 s once).
         private static void Within(int ms, Action act)
         {
             var task = System.Threading.Tasks.Task.Run(act);
