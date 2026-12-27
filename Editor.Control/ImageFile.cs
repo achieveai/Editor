@@ -29,10 +29,9 @@ namespace Editor.Control
         public static void Read(File file, Action<string> done)
         {
             var reader = new FileReader();
-            // The handler is given the load event, not the reader its binding names (achieveai/NScript#215): read the reader itself.
-            reader.OnLoad = loaded =>
+            reader.OnLoad += (loaded, _) =>
             {
-                var url = (string)reader.Result;
+                var url = (string)loaded.Result;
                 var image = (ImageElement)Window.Instance.Document.CreateElement("img");
                 image.OnLoad += (element, evt) => done(Fit(image, url, SpecTable.ImageCap));
                 image.OnError += (element, evt) => done(null);

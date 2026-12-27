@@ -37,7 +37,7 @@
       host on another version fails at restore. In AgentWorkBench, scripts/editor/check-standalone.ps1 fails when any
       pin differs from AWB's.
     -->
-    <NScriptPackagesVersion>1.1.25</NScriptPackagesVersion>
+    <NScriptPackagesVersion>1.1.30</NScriptPackagesVersion>
   </PropertyGroup>
 
   <ItemGroup Label="NScriptFrameworkPackages">

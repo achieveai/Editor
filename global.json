@@ -6,6 +6,6 @@
     "allowPrerelease": false
   },
   "msbuild-sdks": {
-    "Mcqdb.NScript.Sdk": "1.1.25"
+    "Mcqdb.NScript.Sdk": "1.1.30"
   }
 }
