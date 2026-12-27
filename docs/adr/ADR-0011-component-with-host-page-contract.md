@@ -23,7 +23,7 @@ repository it had to build, test and pack with nothing from AWB around it, and k
   Demo or Tests package. NScript dependencies are exact.
 - **The host page loads third-party libraries** (KaTeX, DOMPurify, smiles-drawer) and passes renderers in; the editor
   has no third-party JS.
-- **CI** (`scripts/ci.ps1`, on our own Windows runners) builds, runs both test suites with a gate that rejects a run that
+- **CI** (`scripts/ci.ps1`, on GitHub's Windows runners) builds, runs both test suites with a gate that rejects a run that
   executed nothing or skipped anything, packs, and checks the packages' contents and dependencies.
 
 ## Alternatives considered

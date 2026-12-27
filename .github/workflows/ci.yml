@@ -1,6 +1,5 @@
-# Build, test and pack the editor on every push, on our own runners from achieveai/self-hosted-runners (never
-# GitHub-hosted ones). The Windows VMs (restricted-windows, ephemeral-sandbox) are reset to a clean baseline after each
-# job. NScript's packages restore from nuget.org; no local feed is needed.
+# Build, test and pack the editor on every push, on GitHub's runners, as LmDotnetTools and NScript do: this repository is
+# public, and our own runners take no public repository. NScript's packages restore from nuget.org; no local feed is needed.
 #
 # Packages are made and kept for 7 days, never pushed: publishing is a later step (README.md).
 name: CI
@@ -16,7 +15,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Build, test and pack
-    runs-on: [self-hosted, Windows, X64, restricted-windows, ephemeral-sandbox]
+    runs-on: windows-latest
     timeout-minutes: 45
     permissions:
       contents: read
@@ -35,14 +34,6 @@ jobs:
           dotnet-version: |
             8.0.x
             9.0.x
-
-      # The NScript test adapter installs Playwright Chromium through pwsh; the sandbox only has Windows PowerShell.
-      # 7.6+ ships as a .NET 10 tool, which SDK 9 cannot install.
-      - name: Install PowerShell 7
-        run: |
-          dotnet tool install --global PowerShell --version 7.5.11
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:USERPROFILE '.dotnet\tools')
 
       - name: Test the check scripts
         shell: pwsh
